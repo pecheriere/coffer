@@ -12,7 +12,7 @@ Work in this repository is tracked with [beads](https://github.com/gastownhall/b
 
 - `bd prime` loads the workflow; `bd ready` lists work with no blockers.
 - Create a bead before starting work, claim it (`bd update <id> --claim`) and close it when the change merges.
-- No markdown TODO lists or memory files: use beads, and `bd remember` for durable project knowledge.
+- No markdown TODO lists: tasks are beads.
 
 The database runs as a local Dolt server that `bd` starts on demand. Its data lives in `.beads/` in the main checkout and is never committed: worktrees use the main checkout's database.
 
@@ -210,7 +210,10 @@ a throwaway server and seed. What holds it together:
 - Run `GH_TOKEN=$(gh auth token) uvx zizmor .` before pushing; it must report
   no findings.
 - Fix, don't exempt: a failing advisory, lint or zizmor finding is fixed, not
-  ignored in `deny.toml`, `#[allow]` or a zizmor config.
+  ignored in `deny.toml`, `#[allow]` or a zizmor config. The one exception: an
+  advisory whose fixed version no released dependency can reach yet may be ignored
+  in `deny.toml`, only on the owner's ruling, with the true exposure in a comment
+  and a bead that removes the entry.
 
 ## Conventions
 
@@ -254,7 +257,7 @@ a throwaway server and seed. What holds it together:
   `TypedJson`, `TypedQuery` and `TypedPath` (`http/api/extract.rs`), whose
   rejections never echo input. Errors are `Problem`s with a `ProblemCode`.
 - An MCP tool holds no rule of its own: it reads its arguments into the types its API handler
-  takes, calls that handler and answers what it answers, and `tests/it/mcp/parity.rs` fails until a
+  takes, calls that handler and answers what it answers, and `tests/it/mcp/parity/` fails until a
   new one has a row comparing the two. No tool manages tokens, members or secrets. The MCP library
   (`rmcp`) stays silent in every log (`without_mcp_library` in `cli.rs`): it logs answers.
 - After any API change, regenerate the snapshot with
@@ -262,6 +265,11 @@ a throwaway server and seed. What holds it together:
   compares it with the generated document and CI lints it with Spectral
   (`.spectral.yaml`, findings fixed in code, never by disabling a rule).
 - Errors use `thiserror`; no `unwrap`/`expect` outside tests.
+- The repository is public and generic: no hostnames, addresses, user names
+  or other details of anyone's infrastructure in code, docs, tests or
+  commit messages.
+- Commit messages and PR descriptions carry no AI attribution lines
+  (`Co-Authored-By`, session links, "Generated with").
 - A panic's message never reaches a log or a response: the hook
   (`cli/panic_report.rs`) leaves it out and `http/panic_answer.rs` answers a
   fixed 500. A `tokio` `JoinError`'s text holds that message, so log
@@ -329,5 +337,4 @@ record the findings in the PR.
 
 ## Definition of done
 
-Formatting, clippy, tests and `cargo deny check` are all green, and the docs
-are updated to match the change.
+`scripts/gate.sh` passes, and the docs are updated to match the change.
