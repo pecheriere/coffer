@@ -205,8 +205,10 @@ a throwaway server and seed. What holds it together:
   least 7 days old; Dependabot proposes base image updates.
 - `crate-age` refuses `Cargo.lock` versions younger than 7 days (README,
   "Dependency age"). Pin an older version with
-  `cargo update -p <crate> --precise <version>`; allow-list entries are only
-  for security fixes and must name a RUSTSEC or GHSA id.
+  `cargo update -p <crate> --precise <version>`; an allow-list entry
+  names a RUSTSEC or GHSA id, or is the one upstream report the checker
+  approves for an exact version (`APPROVED_UPSTREAM_REPORTS` in
+  `.github/scripts/crate_age.py`).
 - Run `GH_TOKEN=$(gh auth token) uvx zizmor .` before pushing; it must report
   no findings.
 - Fix, don't exempt: a failing advisory, lint or zizmor finding is fixed, not
