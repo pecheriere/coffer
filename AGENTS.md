@@ -212,8 +212,8 @@ a throwaway server and seed. What holds it together:
 - Fix, don't exempt: a failing advisory, lint or zizmor finding is fixed, not
   ignored in `deny.toml`, `#[allow]` or a zizmor config. The one exception: an
   advisory whose fixed version no released dependency can reach yet may be ignored
-  in `deny.toml`, only on the owner's ruling, with the true exposure in a comment
-  and a bead that removes the entry.
+  in `deny.toml`, only on the owner's ruling, with the true exposure in the entry's
+  `reason` and a bead that removes the entry.
 
 ## Conventions
 
@@ -269,7 +269,7 @@ a throwaway server and seed. What holds it together:
   or other details of anyone's infrastructure in code, docs, tests or
   commit messages.
 - Commit messages and PR descriptions carry no AI attribution lines
-  (`Co-Authored-By`, session links, "Generated with").
+  (`Co-Authored-By` or `Claude-Session` trailers, "Generated with").
 - A panic's message never reaches a log or a response: the hook
   (`cli/panic_report.rs`) leaves it out and `http/panic_answer.rs` answers a
   fixed 500. A `tokio` `JoinError`'s text holds that message, so log
