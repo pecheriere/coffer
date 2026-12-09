@@ -4,7 +4,7 @@
 # rust-toolchain.toml (1.99). No `# syntax=` line: the Dockerfile frontend
 # built into BuildKit covers everything used here, so no unpinned frontend
 # image is pulled at build time.
-FROM --platform=$BUILDPLATFORM rust:1.99.0-alpine3.23@sha256:42c2519fdf75d9e34cc61a1aaf34b1a684da9bfd65fe5daefef98d92a801b001 AS build
+FROM --platform=$BUILDPLATFORM rust:1.100.1-alpine3.23@sha256:b9b9d6f45c5f82e9e4fa064028381e9fda9092f38dd880f90d5471355b4711ee AS build
 
 ARG TARGETARCH
 
