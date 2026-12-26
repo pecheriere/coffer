@@ -439,6 +439,41 @@ async fn a_payment_that_was_all_of_a_bill_with_another_pays_it_again() {
     }
 }
 
+/// 500 and 300 paid 800 of the rent of 1,000, and the bank dates the 500 later. Alice plans euros, which
+/// takes the 300 off the bill, and then 800 dollars, for which they are linked anew. She says that this
+/// was all of it: the 300 closed the bill while the 500 weren't there. So it stays paid as the day of the
+/// 500 comes, and they are free.
+#[tokio::test]
+async fn a_payment_is_free_as_its_day_comes_if_what_came_meanwhile_was_all_of_the_bill() {
+    let typed_in = 2;
+    let turns = [
+        (
+            (bank::DATES_LATER, 0, 0, false),
+            json!(["open", 1_000, 300, 700]),
+        ),
+        ((COSTS_EUROS, 0, 0, false), json!(["open", 1_000, 0, 1_000])),
+        (
+            (COSTS_ABOUT_WHAT_IS_PAID, 0, 0, false),
+            json!(["open", 800, 300, 500]),
+        ),
+        (
+            (ALLOWS_ALL_OF_IT, typed_in, 0, false),
+            json!(["paid", 800, 300, 0]),
+        ),
+        (
+            (bank::DATES_BACK, 0, 0, false),
+            json!(["paid", 800, 300, 0]),
+        ),
+    ];
+    let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+    for is_weekly in [false, true] {
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(Config::with_cases(cases()))]
 
