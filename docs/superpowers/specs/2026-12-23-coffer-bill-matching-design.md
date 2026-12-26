@@ -519,6 +519,10 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
 - **Months.** A bill's plan, payments and overspend sit in the bucket of the month of its date, whenever it was
   paid. What a payment paid is in no budget's spending. An open bill of an earlier month that is still held is also
   in this month's needs, on a line that names its month.
+- **A month that is over** counts payments through today for its bills: October's rent of 1,000 that was paid on 5 November is spent in
+  October, and November's budgets are untouched. Plan versus actual moves such a payment to October too, in the category it is filed in, so that
+  over all months each payment counts once. What came back stays in the month it came in. Of four weekly bills of 80 with one skipped, 80 are settled.
+  A date from before its item was owed has nothing left, and `bill_history_missing` says it.
 - **A bill comes before a goal.** What is linked to a bill was not spent on a goal, though the payment is filed to one, however
   long ago. It is taken from the payment's parts that no goal has, those in the bill's category first, and from parts of goals
   only after all of them. 100 are set aside for a roof, and one payment of 100 filed to it paid a repair of 100: of the 900 left

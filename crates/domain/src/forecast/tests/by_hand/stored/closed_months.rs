@@ -313,8 +313,8 @@ fn a_bill_paid_in_two_months_is_the_month_it_was_due_in() {
     assert_eq!(figures(&october, "Rent"), [1_000, 300, 700, 0]);
     assert_eq!(by_month(&report(&stored, month(10), 1))[&month(10)].1, 500);
 
-    let rest = stored.spend(NOV_5, usd(700), category);
-    stored.link(rest, &rent, OCT_10, 700);
+    let later = stored.spend(NOV_5, usd(700), category);
+    stored.link(later, &rent, OCT_10, 700);
     let october = past(&stored, month(10));
     assert_eq!(figures(&october, "Rent"), [1_000, 1_000, 0, 0]);
     assert_eq!(figures(&october, "Groceries"), [500, 200, 300, 0]);

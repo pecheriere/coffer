@@ -26,7 +26,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   the one rule for which currency of a goal's spending counts (`plan/goal_spending.rs`),
   forecast settings, the emergency fund target per currency, and in `plan/thresholds.rs` the amount
   per currency under which free money absorbs an overspend without asking), `forecast` and `plan_report`, the pure calculations
-  behind the cash forecast and plan versus actual (`forecast.rs` computes it; its
+  behind the cash forecast and plan versus actual (`plan_report/by_date.rs` puts what a handed-in bill was paid in the month of its date; `forecast.rs` computes the forecast; its
   `book.rs`, `lines.rs` and `cautions.rs` hold the running amounts, the line each
   account, item and goal gets, and what makes the answer provisional; `free_money.rs`
   computes free money per currency from the same pieces, `covers.rs` moves what one bucket or
@@ -38,7 +38,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   `coming.rs` lists the dates those lines count and the late ones, one by one, with the goals due, and works out none itself;
   `old_rule.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
   what became of a bill reads, `stored_bills.rs` the builder that takes its place in step 9 of the bill matching design, from the stored links and answers, handed in only by tests until then
-  (`stored_bills/refunds.rs` what refunds beside those bills do to budgets and goals, `stored_bills/goals.rs` what goals spent without what bills took of it), `not_shown.rs` what those bills took of payments that no balance shows yet, kept until one does (the store's `forecast/not_shown.rs` finds the payments), `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
+  (`stored_bills/refunds.rs` what refunds beside those bills do to budgets and goals, `stored_bills/goals.rs` what goals spent without what bills took of it), `stored_months.rs` what each month left to budgets beside those bills, which past buckets, longer budgets and the report's rollovers all read, and the dates from before an item was owed, `not_shown.rs` what those bills took of payments that no balance shows yet, kept until one does (the store's `forecast/not_shown.rs` finds the payments), `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
   income already arrived and which may have (spec R9d),
   `months.rs` keeps the one record of closed months (spec R9c) that past buckets, long budgets and
   `plan_report/rollover.rs` read (`openings.rs` says what they left to each budget at the start of a month, and which such opening a budget goes on from beside bills handed in, for which `stored_months.rs` says what each month left to budgets), with `months/pairing.rs` matching its payments once and
