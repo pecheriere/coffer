@@ -2,6 +2,8 @@
 //! is short of it (bill matching design §5, §6). That write looks at the other bill too: what a bill
 //! costs never hangs on whether another write that says nothing of it came by.
 
+mod given_back;
+
 use super::super::super::super::reached::AtBank;
 use super::*;
 
