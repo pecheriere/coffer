@@ -115,7 +115,7 @@ pub fn compute_coming(input: &ForecastInput, through: Date) -> Result<Coming, Co
 
     let mut dates = Vec::new();
     let mut goals = Vec::new();
-    for (item, adjustment) in input.items.iter().zip(&reduction.by_item) {
+    for (_, item, adjustment) in reduction.items(input) {
         let LineSource::PlannedItem { id } = item.source else {
             continue;
         };
@@ -146,8 +146,10 @@ pub fn compute_coming(input: &ForecastInput, through: Date) -> Result<Coming, Co
             date(bill.id.on, bill.amount, true, held)
         }));
         let to_come = still_needed(item, adjustment, as_of, until)?.dates;
-        let to_come = to_come.into_iter();
-        dates.extend(to_come.map(|on| date(on, item.amount, false, item.amount)));
+        for due in to_come.into_iter().filter(|due| due.minor() > 0) {
+            let cost = adjustment.cost_on(item, due.on).unwrap_or(due.needed);
+            dates.push(date(due.on, cost, false, due.needed));
+        }
         if dates.len() > COMING_MAX_DATES {
             return Err(ComingError::TooManyDates);
         }

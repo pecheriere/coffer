@@ -345,12 +345,14 @@ fn overspends(
     // ones stay by tier, name and item, as the buckets are.
     let mut by_size: Vec<&Overspent> = overspent.iter().collect();
     by_size.sort_by_key(|one| one.before_covers);
-    let mut from_free: BTreeMap<PlannedItemId, i128> = BTreeMap::new();
+    // An item has a bucket in each currency that its bills cost something in.
+    let mut from_free: BTreeMap<(PlannedItemId, Currency), i128> = BTreeMap::new();
     for one in by_size {
-        if let Some(paid) = paid.get_mut(&one.bucket.over.currency) {
+        let currency = one.bucket.over.currency;
+        if let Some(paid) = paid.get_mut(&currency) {
             let share = paid.free_money.min(one.uncovered);
             paid.free_money -= share;
-            from_free.insert(one.bucket.item, share);
+            from_free.insert((one.bucket.item, currency), share);
         }
     }
 
@@ -359,7 +361,7 @@ fn overspends(
         let (item, name) = (one.bucket.item, one.bucket.name.clone());
         let currency = one.bucket.over.currency;
         let over = money(one.uncovered, currency)?;
-        let share = from_free.get(&item).copied();
+        let share = from_free.get(&(item, currency)).copied();
         let rest = one.uncovered - share.unwrap_or_default();
         if rest > 0 {
             let from_fund = paid.get(&currency).map_or(0, |paid| paid.emergency_fund);
@@ -421,9 +423,10 @@ fn sources(
     }
     // Such a bucket gives first what it was given and doesn't need, which is free already.
     let has_unneeded_cover = |bucket: &&Bucket| {
-        buckets.cautions.iter().any(
-            |caution| matches!(caution, Caution::CoverNotNeeded { to, .. } if *to == bucket.item),
-        )
+        buckets.cautions.iter().any(|caution| {
+            matches!(caution, Caution::CoverNotNeeded { to, unused, .. }
+                if *to == bucket.item && unused.currency == bucket.left.currency)
+        })
     };
     // What a bill gives comes first out of what covered it, so it would be over again.
     let is_covered_bill = |bucket: &&Bucket| {
@@ -454,6 +457,8 @@ fn sources(
     lenders
         .chain(goals)
         .chain([fund])
+        // `to` may have a bucket in another currency too, which isn't the one that asks.
+        .filter(|(_, _, available, _)| available.currency == asked.rest.currency)
         .filter_map(|(from, name, available, goal_catches_up_by)| {
             let most = match from {
                 CoverSource::EmergencyFund => asked.rest,
@@ -570,24 +575,32 @@ fn bills_that_differ(
     reduction: &Reduction,
     buckets: &Buckets,
 ) -> Vec<LookEntry> {
-    let mut by_item: BTreeMap<PlannedItemId, Vec<LookEntry>> = BTreeMap::new();
-    for (item, adjustment) in forecast.items.iter().zip(&reduction.by_item) {
+    let mut by_bucket: BTreeMap<(PlannedItemId, Currency), Vec<LookEntry>> = BTreeMap::new();
+    for (_, item, adjustment) in reduction.items(forecast) {
         let LineSource::PlannedItem { id } = item.source else {
             continue;
         };
-        for occurrence in occurrences_paid(item, adjustment, buckets.month) {
-            let (Some(paid), None) = (occurrence.paid, occurrence.settled) else {
+        let bills = occurrences_paid(item, adjustment, buckets.month).filter_map(|one| one.bill);
+        for bill in bills {
+            let Some(payment) = super::bills_paid::largest_payment(bill) else {
                 continue;
             };
-            if paid.difference.minor_units != 0 {
-                by_item.entry(id).or_default().push(LookEntry::BillDiffers {
+            let of_bill = |minor_units| Money {
+                minor_units,
+                ..bill.amount
+            };
+            // What all its payments paid, though only one can be named.
+            let difference = bill.paid_minor.saturating_sub(bill.amount.minor_units);
+            if difference != 0 {
+                let of_bucket = by_bucket.entry((id, bill.amount.currency)).or_default();
+                of_bucket.push(LookEntry::BillDiffers {
                     item: id,
                     name: item.name.clone(),
-                    on: occurrence.on,
-                    planned: item.amount,
-                    paid: paid.amount,
-                    difference: paid.difference,
-                    transaction: paid.transaction,
+                    on: bill.id.on,
+                    planned: bill.amount,
+                    paid: of_bill(bill.paid_minor),
+                    difference: of_bill(difference),
+                    transaction: payment.transaction,
                 });
             }
         }
@@ -595,7 +608,7 @@ fn bills_that_differ(
     let bills = buckets.buckets.iter();
     bills
         .filter(|bucket| bucket.kind != BucketKind::Budget)
-        .filter_map(|bucket| by_item.remove(&bucket.item))
+        .filter_map(|bucket| by_bucket.remove(&(bucket.item, bucket.planned.currency)))
         .flatten()
         .collect()
 }

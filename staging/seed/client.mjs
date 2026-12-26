@@ -1,10 +1,13 @@
 // The two ways into coffer the seed uses, both the real ones: the pages, with a
 // session from a passkey ceremony, for what only a person can do, and the API with
 // an agent token for everything else.
+import { createHash, randomBytes } from 'node:crypto';
+
 import { assertion, register } from './webauthn.mjs';
 
 const CSRF_FIELD = /name="csrf" value="([^"]+)"/;
 const NEW_LINK = /<code id="new-link">([^<]+)<\/code>/;
+const APP_PAGE = /data-app-page="([^"]+)"/;
 const NEW_TOKEN = /<code id="[^"]*">(coffer[^<]+)<\/code>/;
 
 async function failIfRefused(response, what) {
@@ -122,6 +125,33 @@ export class PageSession {
     const secret = NEW_TOKEN.exec(page)?.[1];
     if (!secret) throw new Error('the account page shows no new token');
     return secret;
+  }
+
+  // Signs the phone app in as whoever signed in here, as its sign-in page does, and answers the
+  // app's token: some things only a person does, and only from the app.
+  async createAppToken(device) {
+    const verifier = randomBytes(32).toString('base64url');
+    const asked = new URLSearchParams({
+      challenge: createHash('sha256').update(verifier).digest('base64url'),
+      state: randomBytes(32).toString('base64url'),
+      device,
+    });
+    const opened = await failIfRefused(
+      await fetch(`${this.base}/app/sign-in?${asked}`, { headers: { 'X-Coffer-App': '1' } }),
+      'GET /app/sign-in',
+    );
+    const page = APP_PAGE.exec(await opened.text())?.[1];
+    if (!page) throw new Error('the app sign-in page names no page');
+    const begun = await this.postJson('/auth/app/begin', { page, username: this.member.username });
+    const { ceremony, options } = await begun.json();
+    const finished = await this.postJson('/auth/app/finish', {
+      ceremony,
+      credential: assertion(options, this.member, this.origin),
+    });
+    const { redirect } = await finished.json();
+    const code = new URL(redirect).searchParams.get('code');
+    const made = await this.postJson('/api/v1/app-sessions', { code, verifier });
+    return (await made.json()).token;
   }
 }
 

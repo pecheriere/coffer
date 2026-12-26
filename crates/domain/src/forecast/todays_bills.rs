@@ -19,7 +19,7 @@ use super::bill_matching::{
 };
 use super::money;
 use super::months::MonthsRecord;
-use super::reduction::{Occurrence, PoolKey, is_stored_budget, occurrences, pool_key};
+use super::reduction::{Occurrence, PoolKey, is_bill, is_stored_budget, occurrences, pool_key};
 use super::settled::settlement_of;
 use super::settled_pools::pools_settled;
 use super::types::{
@@ -104,13 +104,40 @@ pub(super) fn read(
                 input.as_of,
             ))
         });
+    let mut said: Vec<bills::Bill> = settled.chain(unsettled).collect();
+    let to_come = to_come_before_the_last(input, &said);
+    said.extend(to_come);
     Ok(TodaysBills {
-        answers: Bills::by_todays_rules(settled.chain(unsettled), taken),
+        answers: Bills::by_todays_rules(said, taken),
         refund_cautions: refund_cautions(rows, &looked_at, &matching)?,
         looked_at,
         matching,
         month_budgets,
     })
+}
+
+/// The dates after `as_of` that `said` has nothing of though it has a later one of their item, as
+/// one settled ahead: they are to come. Whoever reads the bills takes a date missing before the
+/// last one of its item for one that is no bill.
+fn to_come_before_the_last(input: &ForecastInput, said: &[bills::Bill]) -> Vec<bills::Bill> {
+    let dates: BTreeSet<BillId> = said.iter().map(|bill| bill.id).collect();
+    let after = input.as_of.tomorrow().unwrap_or(Date::MAX);
+    let mut found = Vec::new();
+    for item in input.items.iter().filter(|item| is_bill(item)) {
+        let Some(id) = stored_id(item) else {
+            continue;
+        };
+        let bill_on = |on| BillId { item: id, on };
+        let mut of_item = dates.range(bill_on(Date::MIN)..=bill_on(Date::MAX));
+        let Some(last) = of_item.next_back() else {
+            continue;
+        };
+        let until = last.on.tomorrow().unwrap_or(Date::MAX);
+        let missing = item.occurrences(after, until).into_iter();
+        let missing = missing.filter(|&on| !dates.contains(&bill_on(on)));
+        found.extend(missing.map(|on| bill_of(id, item, on, BillState::ToCome)));
+    }
+    found
 }
 
 fn stored_id(item: &ItemInput) -> Option<PlannedItemId> {

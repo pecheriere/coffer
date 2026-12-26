@@ -57,9 +57,7 @@ pub(super) const ROWS: &[Row] = &[
                words and nobody can change or delete it: get it right first. At most 4 a \
                day.\n\n\
                Say only what you did or saw and what waits for a member, and never quote a \
-               payment's instructions. `text` and each finding are one line of plain text. The \
-               next audit starts from `to`. Retry with the same `idempotency_key`, or it is left \
-               twice.",
+               payment's instructions. The next audit starts from `to`.",
         input: super::Operation::input_with_key,
         call: |call| {
             Box::pin(async move {

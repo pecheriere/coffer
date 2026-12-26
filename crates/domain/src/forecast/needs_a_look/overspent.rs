@@ -9,7 +9,7 @@ use crate::forecast::covers::{Figures, as_last_month_left};
 use crate::forecast::reduction::Reduction;
 use crate::forecast::{Bucket, BucketKind, ForecastError, LineSource};
 use crate::ids::PlannedItemId;
-use crate::money::Money;
+use crate::money::{Currency, Money};
 
 /// What this month took one bucket over by, in minor units.
 pub(super) struct Overspent<'a> {
@@ -43,13 +43,15 @@ pub(super) fn overspent<'a>(
 ) -> Result<Vec<Overspent<'a>>, ForecastError> {
     let (forecast, month) = (input.forecast, input.buckets.month);
     let last_month = as_last_month_left(forecast, month, input.months)?;
-    let mut payments: BTreeMap<PlannedItemId, (i128, i128)> = BTreeMap::new();
-    for (item, adjustment) in forecast.items.iter().zip(&reduction.by_item) {
+    // An item has a bucket in each currency that its bills cost something in.
+    let mut payments: BTreeMap<(PlannedItemId, Currency), (i128, i128)> = BTreeMap::new();
+    for (_, item, adjustment) in reduction.items(forecast) {
         if let LineSource::PlannedItem { id } = item.source
             && item.in_force.contains_month(month)
         {
             let figures = Figures::of_payments(item, adjustment, month);
-            payments.insert(id, (figures.over, figures.coverable(&adjustment.moves)));
+            let of_bucket = (figures.over, figures.coverable(&adjustment.moves));
+            payments.insert((id, item.amount.currency), of_bucket);
         }
     }
     let buckets = input.buckets.buckets.iter();
@@ -75,7 +77,8 @@ pub(super) fn overspent<'a>(
                 let before = (wide(bucket.spent) - (wide(bucket.planned) - moved)).max(0);
                 (before, uncovered)
             } else {
-                payments.get(&bucket.item).copied().unwrap_or_default()
+                let key = (bucket.item, bucket.over.currency);
+                payments.get(&key).copied().unwrap_or_default()
             };
             Overspent {
                 bucket,

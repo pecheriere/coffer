@@ -33,12 +33,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 
 use super::bill_matching::{Bill, Matching};
+use super::bills_paid::paid_by;
 use super::buckets::is_long_budget;
 use super::covers::{CoverMoves, Moves};
 use super::months::MonthsRecord;
 use super::todays_bills::{self, TodaysBills, budgets_of};
 use super::types::{
-    Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment, PaidBy,
+    Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment,
 };
 use super::{income_arrived, money};
 use crate::bills::{self, BillState, Bills};
@@ -60,8 +61,19 @@ pub(super) struct Occurrence {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ItemAdjustment {
-    /// What [`Bills`] says of its dates, by date. One that isn't here is to come.
+    /// What [`Bills`] says of its dates, by date.
     pub(super) bills: Vec<bills::Bill>,
+    /// The date of the last bill of its item, in whichever input that is. Of a bill or a one-off,
+    /// a later date is to come, and an earlier one that isn't in `bills` is no bill.
+    pub(super) last_bill_on: Option<Date>,
+    /// The day from which its item is owed, where [`Bills`] says one: a date before it is no bill.
+    pub(super) owed_from: Option<Date>,
+    /// Its dates whose bills keep another currency, in order: a [`KeptItem`] has them.
+    elsewhere: Vec<Date>,
+    /// Those of them that a person settled.
+    settled_elsewhere: Vec<Date>,
+    /// Whether it is a [`KeptItem`]'s, which has no other dates than `bills`.
+    is_kept: bool,
     /// What comes off a budget's occurrences this month.
     pub(super) reduced_by: i128,
     /// What spending took off a budget's need. With covers that isn't `reduced_by`: what it was
@@ -84,7 +96,40 @@ pub(super) struct ItemAdjustment {
     pub(super) moves: Moves,
 }
 
+/// An item once more, for its bills in one other currency than it is planned in now: a paid bill
+/// keeps the currency it was paid in. It is of that currency, plans nothing by itself, and only its
+/// bills are dates of it, so every amount of an item and its adjustment is in the item's currency.
+pub(super) struct KeptItem {
+    /// The position in the input of the item it is.
+    of: usize,
+    item: ItemInput,
+}
+
+/// The items that adjustments are for, in their order: those of `input`, then those of `kept`.
+pub(super) fn all_items<'a>(
+    input: &'a ForecastInput,
+    kept: &'a [KeptItem],
+) -> impl Iterator<Item = &'a ItemInput> {
+    input.items.iter().chain(kept.iter().map(|one| &one.item))
+}
+
 impl ItemAdjustment {
+    /// Whether the bill of the item's date `on` is in another currency than this is for.
+    pub(super) fn is_elsewhere(&self, on: Date) -> bool {
+        if self.is_kept {
+            self.bill_on(on).is_none()
+        } else {
+            self.elsewhere.binary_search(&on).is_ok()
+        }
+    }
+
+    /// The dates of `item`, the item of this adjustment, in `month`, but those that are elsewhere.
+    pub(super) fn dates_in(&self, item: &ItemInput, month: CalendarMonth) -> Vec<Date> {
+        let mut dates = item.occurrences_in(month);
+        dates.retain(|&on| !self.is_elsewhere(on));
+        dates
+    }
+
     /// What became of its date `on`, or `None` while there is nothing to say of it.
     pub(super) fn bill_on(&self, on: Date) -> Option<&bills::Bill> {
         let found = self.bills.binary_search_by_key(&on, |bill| bill.id.on);
@@ -97,10 +142,11 @@ impl ItemAdjustment {
         held.filter(move |bill| bill.id.on < as_of)
     }
 
-    /// Whether a person settled its date `on`.
+    /// Whether a person settled its date `on`, in whichever currency its bill is.
     pub(super) fn is_settled(&self, on: Date) -> bool {
-        self.bill_on(on)
-            .is_some_and(|bill| bill.closed_by_word().is_some())
+        let its_own = self.bill_on(on);
+        its_own.is_some_and(|bill| bill.closed_by_word().is_some())
+            || self.settled_elsewhere.binary_search(&on).is_ok()
     }
 }
 
@@ -111,8 +157,11 @@ pub(super) struct NotSeen {
 }
 
 pub(super) struct Reduction {
-    /// One per item, in input order.
+    /// One per item, in input order, and then one for each of `kept`. Whoever reads the amounts of
+    /// bills reads them through [`Self::items`].
     pub(super) by_item: Vec<ItemAdjustment>,
+    /// The items with bills in another currency than they are planned in now.
+    pub(super) kept: Vec<KeptItem>,
     /// The gaps dated this month, per category and currency, and the items they belong to.
     pub(super) not_seen: BTreeMap<PoolKey, NotSeen>,
     /// What to say of a single occurrence: unpaid from last month, or unclear.
@@ -154,6 +203,12 @@ pub(super) fn is_stored_budget(item: &ItemInput) -> bool {
     pool_key(item).is_some()
         && item.spending == Some(PlanSpending::Budget)
         && matches!(item.schedule, PlanSchedule::Recurring { .. })
+}
+
+/// Whether [`Bills`] holds the dates of `item`: a stored recurring bill or a one-off going out.
+pub(super) fn is_bill(item: &ItemInput) -> bool {
+    let is_goal = matches!(item.schedule, PlanSchedule::Goal { .. });
+    pool_key(item).is_some() && !is_stored_budget(item) && !is_goal
 }
 
 /// The first day `item`'s occurrences count from. An inflow counts from the day after
@@ -225,15 +280,17 @@ pub(super) fn reduce_with(
         month_budgets,
         refund_cautions,
     } = todays_bills::read(input, end_exclusive, spent_through, &spent, closed)?;
+    #[cfg(test)]
+    let answers = super::tests::by_hand::instead_of(answers);
 
-    let mut by_item = with_bills(input, &answers);
+    let (mut by_item, kept) = with_bills(input, &answers);
     let Outcome {
         not_seen,
         mut bill_cautions,
         last_month_unpaid_currencies,
         missing_history,
         mut spending_sensitive_currencies,
-    } = record_bills(input, closed.is_some(), &mut by_item)?;
+    } = record_bills(input, &kept, closed.is_some(), &mut by_item)?;
     record_income(input, &mut by_item)?;
 
     bill_cautions.extend(refund_cautions);
@@ -257,7 +314,7 @@ pub(super) fn reduce_with(
         .copied()
         .filter(|&key| taken(key).is_assumed)
         .collect();
-    let covers = CoverMoves::read(input, in_month)?;
+    let covers = CoverMoves::read_with_bills(input, in_month, &kept, &by_item)?;
     let mut past_budgets = left_to_budgets.clone();
     for (index, taken) in spend_on_budgets(month_budgets, &mut past_budgets) {
         if let Some(adjustment) = by_item.get_mut(index) {
@@ -265,10 +322,11 @@ pub(super) fn reduce_with(
             adjustment.lowered_by = taken;
         }
     }
-    let cover_cautions = covers.enter(input, &past_budgets, &mut by_item)?;
+    let cover_cautions = covers.enter(input, &kept, &past_budgets, &mut by_item)?;
 
     Ok(Reduction {
         by_item,
+        kept,
         not_seen,
         bill_cautions,
         cover_cautions,
@@ -283,28 +341,90 @@ pub(super) fn reduce_with(
     })
 }
 
-/// An adjustment for each item, in input order, with what `answers` says of its dates. An item given
-/// as several inputs, each with values of its own, has each date in one of them.
-fn with_bills(input: &ForecastInput, answers: &Bills) -> Vec<ItemAdjustment> {
-    let of_item = |item: &ItemInput| {
+impl Reduction {
+    /// Each item of `input` with its position there and what became of it, in input order, each
+    /// followed by itself in the other currencies that its bills keep. Whatever adds up or shows
+    /// amounts reads this, so none is ever under another currency.
+    pub(super) fn items<'a>(
+        &'a self,
+        input: &'a ForecastInput,
+    ) -> Vec<(usize, &'a ItemInput, &'a ItemAdjustment)> {
+        let positions = (0..input.items.len()).chain(self.kept.iter().map(|one| one.of));
+        let items = positions.zip(all_items(input, &self.kept));
+        let mut items: Vec<_> = items
+            .zip(&self.by_item)
+            .map(|((position, item), adjustment)| (position, item, adjustment))
+            .collect();
+        items.sort_by_key(|&(position, ..)| position);
+        items
+    }
+}
+
+/// An adjustment for each of [`all_items`], with what `answers` says of its dates, and the items that
+/// have bills in another currency. An item given as several inputs, each with values of its own, has
+/// each date in one of them.
+fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, Vec<KeptItem>) {
+    let mut by_item = Vec::with_capacity(input.items.len());
+    let mut kept = Vec::new();
+    let mut of_kept = Vec::new();
+    for (of, item) in input.items.iter().enumerate() {
         let LineSource::PlannedItem { id } = item.source else {
-            return Vec::new();
+            by_item.push(ItemAdjustment::default());
+            continue;
         };
         let mut found: Vec<bills::Bill> = answers.of(id).cloned().collect();
-        if let (Some(first), Some(last)) = (found.first(), found.last()) {
-            let until = last.id.on.tomorrow().unwrap_or(Date::MAX);
+        let last_bill_on = found.last().map(|bill| bill.id.on);
+        if let (Some(first), Some(last)) = (found.first(), last_bill_on) {
+            let until = last.tomorrow().unwrap_or(Date::MAX);
             let its_own = item.occurrences(first.id.on, until);
             found.retain(|bill| its_own.binary_search(&bill.id.on).is_ok());
         }
-        found
-    };
-    let items = input.items.iter();
-    items
-        .map(|item| ItemAdjustment {
-            bills: of_item(item),
+        let mut elsewhere = Vec::new();
+        let mut settled_elsewhere = Vec::new();
+        let mut others: BTreeMap<Currency, Vec<bills::Bill>> = BTreeMap::new();
+        if is_bill(item) {
+            let (its_own, other): (Vec<_>, Vec<_>) = found
+                .into_iter()
+                .partition(|bill| bill.amount.currency == item.amount.currency);
+            found = its_own;
+            for bill in other {
+                elsewhere.push(bill.id.on);
+                if bill.closed_by_word().is_some() {
+                    settled_elsewhere.push(bill.id.on);
+                }
+                others.entry(bill.amount.currency).or_default().push(bill);
+            }
+        }
+        let owed_from = answers.owed_from(id);
+        by_item.push(ItemAdjustment {
+            bills: found,
+            last_bill_on,
+            owed_from,
+            elsewhere,
+            settled_elsewhere,
             ..ItemAdjustment::default()
-        })
-        .collect()
+        });
+        for (currency, bills) in others {
+            let amount = Money {
+                minor_units: 0,
+                currency,
+            };
+            let item = ItemInput {
+                amount,
+                ..item.clone()
+            };
+            kept.push(KeptItem { of, item });
+            of_kept.push(ItemAdjustment {
+                bills,
+                last_bill_on,
+                owed_from,
+                is_kept: true,
+                ..ItemAdjustment::default()
+            });
+        }
+    }
+    by_item.extend(of_kept);
+    (by_item, kept)
 }
 
 /// What the occurrences add up to, across items.
@@ -338,13 +458,15 @@ fn record_income(
     Ok(())
 }
 
-/// Enters what became of each bill nobody settled, by date and then input order. `closed` says that
-/// `as_of` is the last day of a month that is over.
+/// Enters what became of each bill nobody settled, by date and then the order of [`all_items`].
+/// `closed` says that `as_of` is the last day of a month that is over.
 fn record_bills(
     input: &ForecastInput,
+    kept: &[KeptItem],
     closed: bool,
     by_item: &mut [ItemAdjustment],
 ) -> Result<Outcome, ForecastError> {
+    let items: Vec<&ItemInput> = all_items(input, kept).collect();
     let mut unsettled: Vec<(usize, bills::Bill)> = Vec::new();
     for (index, adjustment) in by_item.iter().enumerate() {
         let of_item = adjustment.bills.iter();
@@ -354,30 +476,11 @@ fn record_bills(
     unsettled.sort_by_key(|&(index, ref bill)| (bill.id.on, index));
     let mut outcome = Outcome::default();
     for (index, bill) in &unsettled {
-        if let (Some(item), Some(adjustment)) = (input.items.get(*index), by_item.get_mut(*index)) {
+        if let (Some(item), Some(adjustment)) = (items.get(*index), by_item.get_mut(*index)) {
             record(input.as_of, closed, bill, item, adjustment, &mut outcome)?;
         }
     }
     Ok(outcome)
-}
-
-/// What paid `bill`, if a payment did.
-pub(super) fn paid_by(bill: &bills::Bill) -> Result<Option<PaidBy>, ForecastError> {
-    let currency = bill.amount.currency;
-    let Some(first) = bill.paid_by.first() else {
-        return Ok(None);
-    };
-    let paid: i128 = bill
-        .paid_by
-        .iter()
-        .map(|one| i128::from(one.amount_minor))
-        .sum();
-    Ok(Some(PaidBy {
-        transaction: first.transaction,
-        posted_on: first.posted_on,
-        amount: money(paid, currency)?,
-        difference: money(paid - i128::from(bill.amount.minor_units), currency)?,
-    }))
 }
 
 /// Enters one unsettled bill. One dated `as_of` or later owes nothing yet: paid, it is listed for
@@ -426,7 +529,7 @@ fn record(
         outcome.bill_cautions.push(Caution::BillUnpaidLastMonth {
             item: item.source,
             on,
-            amount,
+            amount: money(held, currency)?,
         });
     } else if let Some(category) = bill.category {
         let gap = outcome.not_seen.entry((category, currency)).or_default();

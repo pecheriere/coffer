@@ -125,6 +125,9 @@ fn short_object(schema: &JsonObject, defs: &JsonObject) -> JsonObject {
             {
                 continue;
             }
+            // OpenAPI's, not JSON Schema's: it accepts and refuses nothing, and names definitions
+            // of the document that no tool's schema holds. Each alternative says its own tag.
+            ("discriminator", Value::Object(_)) => continue,
             ("required", Value::Array(names)) if names.is_empty() => continue,
             ("properties", Value::Object(members)) => members
                 .iter()

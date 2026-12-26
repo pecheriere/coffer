@@ -93,6 +93,7 @@ async fn household() -> Household {
         "list_connections",
         "list_rules",
         "list_agent_reports",
+        "list_agent_questions",
     ]
     .map(|name| (name, json!({})))
     .into();

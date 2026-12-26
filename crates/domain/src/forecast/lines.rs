@@ -9,7 +9,7 @@ use super::free_money::set_aside;
 use super::reduction::{self, ItemAdjustment};
 use super::{
     AccountInput, AccountLine, ForecastError, GoalLine, ItemInput, ItemLine, NotCountedReason,
-    count, money,
+    money,
 };
 use crate::accounts::{BelongsTo, LiquidityClass};
 use crate::money::Money;
@@ -94,14 +94,29 @@ pub(super) fn account_line(account: &AccountInput, book: &mut Book) -> AccountLi
     }
 }
 
+/// A date that still counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Due {
+    pub(super) on: Date,
+    /// What it still needs, or what income brings: of a bill of 100 with 60 paid, 40.
+    pub(super) needed: Money,
+}
+
+impl Due {
+    /// `needed` in minor units, to add up.
+    pub(super) fn minor(&self) -> i128 {
+        self.needed.minor_units.into()
+    }
+}
+
 /// What an item's occurrences from `as_of` up to `until_exclusive` come to, and what they still
 /// need. The forecast and free money both read it, so the two can't count an item differently.
 pub(super) struct Need {
     /// The dates that still count, in order: none settled, and none a payment already paid or
     /// income that already arrived, up to a week early (spec §10.8, §8.9 R9d).
-    pub(super) dates: Vec<Date>,
+    pub(super) dates: Vec<Due>,
     pub(super) occurrences: u32,
-    /// What those dates come to, before this month's spending.
+    /// What those dates come to, before this month's spending on budgets.
     pub(super) gross: i128,
     /// What an outflow still needs: `gross`, less what this month's spending took off a budget,
     /// plus what bills and one-offs dated before `as_of` still owe, and with what this month's
@@ -119,12 +134,14 @@ pub(super) fn still_needed(
     as_of: Date,
     until_exclusive: Date,
 ) -> Result<Need, ForecastError> {
-    let mut dates = item.occurrences(reduction::counts_from(item, as_of), until_exclusive);
-    dates.retain(|&on| {
-        !adjustment.is_settled(on) && adjustment.paid_ahead.binary_search(&on).is_err()
-    });
-    let occurrences = count(&dates)?;
-    let gross = i128::from(item.amount.minor_units) * i128::from(occurrences);
+    let dates = item.occurrences(reduction::counts_from(item, as_of), until_exclusive);
+    let due = |on| {
+        let needed = adjustment.needed_on(item, on)?;
+        Some(Due { on, needed })
+    };
+    let dates: Vec<Due> = dates.into_iter().filter_map(due).collect();
+    let occurrences = u32::try_from(dates.len()).map_err(|_| ForecastError::OutOfRange)?;
+    let gross = dates.iter().map(Due::minor).sum();
     Ok(Need {
         dates,
         occurrences,
@@ -134,13 +151,13 @@ pub(super) fn still_needed(
 }
 
 /// A recurring or one-off item's line, adding it to its currency's tally.
-/// `month_counts` is a buffer, so a daily item costs no allocation per date.
+/// `month_needs` is a buffer for what its dates in each month need.
 pub(super) fn dated_line(
     item: &ItemInput,
     adjustment: &ItemAdjustment,
     include_income: bool,
     window: &Window<'_>,
-    month_counts: &mut [i128],
+    month_needs: &mut [i128],
     book: &mut Book,
 ) -> Result<Option<ItemLine>, ForecastError> {
     let outflow = item.direction == PlanDirection::Outflow;
@@ -155,18 +172,13 @@ pub(super) fn dated_line(
         gross,
         needed,
     } = still_needed(item, adjustment, window.as_of, end_exclusive)?;
-    let amount = i128::from(item.amount.minor_units);
     let currency = item.amount.currency;
     let ItemAdjustment {
-        bills: _,
         reduced_by,
-        lowered_by: _,
         unpaid,
         ref payments,
-        paid_ahead: _,
-        came_early: _,
         covered,
-        moves: _,
+        ..
     } = *adjustment;
     // Paid and past, so listed for what paid it, and nowhere else: not even its currency is in use.
     let only_shown = gross == 0 && unpaid == 0 && covered == 0;
@@ -180,18 +192,18 @@ pub(super) fn dated_line(
             .is_some_and(|hint| !window.counted.contains(&hint));
 
     if !uncounted_inflow && !only_shown {
-        month_counts.fill(0);
+        month_needs.fill(0);
         let mut bucket = 0;
-        for &on in &dates {
+        for due in &dates {
             while window
                 .buckets
                 .get(bucket)
-                .is_some_and(|found| found.end_exclusive <= on)
+                .is_some_and(|found| found.end_exclusive <= due.on)
             {
                 bucket += 1;
             }
-            if let Some(count) = month_counts.get_mut(bucket) {
-                *count += 1;
+            if let Some(needed) = month_needs.get_mut(bucket) {
+                *needed += due.minor();
             }
         }
 
@@ -201,7 +213,7 @@ pub(super) fn dated_line(
         } else {
             tally.inflows += gross;
         }
-        for (index, (count, month)) in month_counts.iter().zip(&mut tally.months).enumerate() {
+        for (index, (needed, month)) in month_needs.iter().zip(&mut tally.months).enumerate() {
             // The reduction only touches occurrences in the first bucket, where a budget's
             // whole month lands, and a gap is still to be paid from there. Covers are this month's.
             let adjusted = if index == 0 {
@@ -209,7 +221,7 @@ pub(super) fn dated_line(
             } else {
                 0
             };
-            let minor_units = count * amount + adjusted;
+            let minor_units = needed + adjusted;
             if outflow {
                 month.outflows += minor_units;
             } else {
@@ -235,8 +247,8 @@ pub(super) fn dated_line(
         account_hint: item.account_hint,
         effective_from: item.in_force.from,
         occurrences,
-        first_on: dates.first().copied(),
-        last_on: dates.last().copied(),
+        first_on: dates.first().map(|due| due.on),
+        last_on: dates.last().map(|due| due.on),
         gross: money(gross, currency)?,
         reduced_by: money(reduced_by, currency)?,
         unpaid: money(unpaid, currency)?,

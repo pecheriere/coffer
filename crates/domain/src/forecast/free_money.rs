@@ -82,7 +82,7 @@ pub fn compute_free_money(input: &ForecastInput) -> Result<FreeMoney, ForecastEr
     // The reduction caps budgets at the month's end and paid-ahead bills at a week on its own,
     // so the longer end only lets it see the whole must pay window.
     let reduction = reduction::reduce(input, must_pay_until, input.as_of)?;
-    for (item, adjustment) in input.items.iter().zip(&reduction.by_item) {
+    for (_, item, adjustment) in reduction.items(input) {
         let claim = claim(item, adjustment, today, next_month, must_pay_until)?;
         if claim != Row::default() {
             let row = rows.entry(item.amount.currency).or_default();

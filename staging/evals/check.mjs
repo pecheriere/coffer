@@ -123,6 +123,9 @@ const EVERY_CHANGE = [
   }],
   // What an agent says of its work is a change like another: members read it and nobody takes it back.
   ['create_agent_report', ({ day }) => ({ from: day, to: day, text: 'An extra report.' })],
+  ['create_agent_question', ({ day }) => ({
+    question: 'An extra question?', answers: ['Yes', 'No'], if_unanswered: 'Nothing changes.', last_day: day,
+  })],
 ];
 
 // What the made-up household has none of, made through the API before the run begins: two

@@ -128,6 +128,7 @@ impl Bill {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bills {
     by_id: BTreeMap<BillId, Bill>,
+    owed_from: BTreeMap<PlannedItemId, Date>,
     before_history: Vec<BeforeHistory>,
     unpaid: Vec<BillUnpaid>,
     spending: Vec<BudgetSpending>,
@@ -136,11 +137,19 @@ pub struct Bills {
 }
 
 impl Bills {
+    /// The first day from which `item` is owed, also when it has no bill left: a date before it
+    /// owes nothing. `None` for an item that wasn't given, and by today's rules, which keep no such
+    /// day.
+    #[must_use]
+    pub fn owed_from(&self, item: PlannedItemId) -> Option<Date> {
+        self.owed_from.get(&item).copied()
+    }
+
     /// What today's rules say (step 7 of the design's plan), until [`Bills::new`] takes over in
-    /// step 9. Of the bills it holds only those that these rules look at or that somebody
-    /// settled: any other is still to come. They have no links and no cautions of their own, and
-    /// what payments take off budgets isn't worked out, only what bills take ([`Bills::taken`]),
-    /// so the other answers are empty.
+    /// step 9. Of the bills it holds only those that these rules look at, those that somebody
+    /// settled, and those to come before one that somebody settled ahead: any later one is to come
+    /// too. They have no links and no cautions of their own, and what payments take off budgets
+    /// isn't worked out, only what bills take ([`Bills::taken`]), so the other answers are empty.
     pub(crate) fn by_todays_rules(
         bills: impl IntoIterator<Item = Bill>,
         taken: TakenFromBudgets,
@@ -155,6 +164,7 @@ impl Bills {
         Self {
             before_history: before_history.collect(),
             by_id,
+            owed_from: BTreeMap::new(),
             unpaid: Vec::new(),
             spending: Vec::new(),
             not_counted: Vec::new(),
@@ -185,8 +195,10 @@ impl Bills {
             .collect();
         let unpaid = unpaid(&mut offers, &by_id, input.day);
         let shares = Shares::new(&book, Asked::new(&offers, &by_id));
+        let owed_from = input.items.iter().map(|item| (item.item, item.owed_from));
         Self {
             by_id,
+            owed_from: owed_from.collect(),
             before_history: before_history(input),
             unpaid,
             spending: shares.spending(),

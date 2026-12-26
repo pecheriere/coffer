@@ -78,7 +78,7 @@ pub struct AgentQuestionView {
     /// The answers to choose from, 2 to 4, each plain text. One is named by its place, counted
     /// from 0.
     pub answers: Vec<String>,
-    /// What the agent says happens if nobody answers, plain text.
+    /// What the agent says stays as it is if nobody answers, plain text.
     pub if_unanswered: String,
     /// What it is about; `null` if nothing, or if that is no longer there.
     #[schema(required)]

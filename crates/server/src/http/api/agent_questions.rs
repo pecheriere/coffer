@@ -32,8 +32,8 @@ pub struct NewAgentQuestion {
     pub question: String,
     #[schema(schema_with = answers)]
     pub answers: Vec<String>,
-    /// What you will do, or leave, if nobody answers by the end of `last_day`. Plain text of 1 to
-    /// 200 characters on one line, at least one of them visible.
+    /// What stays as it is if nobody answers by the end of `last_day`: silence is never a yes.
+    /// Plain text of 1 to 200 characters on one line, at least one of them visible.
     #[schema(min_length = 1, max_length = 200)]
     pub if_unanswered: String,
     /// The last day to answer it, written exactly `YYYY-MM-DD`: from the household's today to 31

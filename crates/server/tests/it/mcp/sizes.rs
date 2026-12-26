@@ -64,6 +64,41 @@ async fn the_tool_list_stays_small() {
     }
 }
 
+/// Some clients hand a model a schema without `maxLength` and `maxItems`. What it writes for the
+/// household to read is refused past them, so the words have to say them.
+#[tokio::test]
+async fn what_an_agent_writes_says_in_words_how_long_it_may_be() {
+    let household = household().await;
+    let tools = listed_tools(&household.server, &household.admin).await;
+    for (name, own) in [
+        ("create_agent_report", &["text", "findings"][..]),
+        (
+            "create_agent_question",
+            &["question", "answers", "if_unanswered"],
+        ),
+    ] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        for argument in own {
+            let schema = &tool["inputSchema"]["properties"][argument];
+            let words = schema["description"].as_str().unwrap();
+            let numbers: Vec<u64> = words
+                .split(|character: char| !character.is_ascii_digit())
+                .filter_map(|number| number.parse().ok())
+                .collect();
+            let limits = [
+                &schema["maxLength"],
+                &schema["maxItems"],
+                &schema["items"]["maxLength"],
+            ];
+            let limits: Vec<u64> = limits.into_iter().filter_map(Value::as_u64).collect();
+            assert!(!limits.is_empty(), "{name}.{argument} has no limit");
+            for limit in limits {
+                assert!(numbers.contains(&limit), "{name}.{argument}: {limit}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_instructions_leave_room_for_what_a_token_cant_do() {
     let household = household().await;

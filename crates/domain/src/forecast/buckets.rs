@@ -88,11 +88,12 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
     };
     let reduction = reduce_with(forecast, months_after(as_of, 1), as_of, closed)?;
     let long = long_budgets(&forecast.items, month)?;
-    let shares = shares::monthly_shares(&forecast.items, month, reduction.left_to_budgets, &long);
+    let left_to_budgets = reduction.left_to_budgets.clone();
+    let shares = shares::monthly_shares(&forecast.items, month, left_to_budgets, &long);
     let long_spent = shares::long_budgets_spent(&long, month, input.months.as_ref())?;
     let mut buckets = Vec::new();
     let mut goals = Vec::new();
-    for (index, (item, adjustment)) in forecast.items.iter().zip(&reduction.by_item).enumerate() {
+    for (index, item, adjustment) in reduction.items(forecast) {
         let LineSource::PlannedItem { id } = item.source else {
             continue;
         };
@@ -189,7 +190,13 @@ impl Buckets {
             currency: has.currency,
             has_minor: has.minor_units,
         };
-        let bucket = |id| self.buckets.iter().find(|bucket| bucket.item == id);
+        // An item has a bucket in each currency that its bills cost something in.
+        let bucket = |id| {
+            let of_item = || self.buckets.iter().filter(move |bucket| bucket.item == id);
+            let currency = request.amount.currency;
+            let in_its_own = of_item().find(|bucket| bucket.planned.currency == currency);
+            in_its_own.or_else(|| of_item().next())
+        };
         let to = bucket(request.to)
             .map(|bucket| side(bucket.tier, bucket.uncovered))
             .ok_or(PlanError::CoverTargetNotBucket)?;
@@ -241,7 +248,7 @@ fn bucket(
 ) -> Result<Option<Bucket>, ForecastError> {
     let currency = item.amount.currency;
     let each = i128::from(item.amount.minor_units);
-    let occurrences = count(&item.occurrences_in(input.month))?;
+    let occurrences = count(&adjustment.dates_in(item, input.month))?;
     let shown = matches!(used, Used::OverPeriod(..)) || skips_a_month(item, input.month);
     if occurrences == 0 && !shown {
         return Ok(None);
@@ -293,25 +300,26 @@ fn bucket(
     }))
 }
 
-/// What paid each occurrence of `item`, a bill or a one-off, in `month`, but those a person
-/// settled.
+/// What each payment paid of the occurrences of `item`, a bill or a one-off, in `month`, those that a
+/// person settled after a part of them was paid included.
 fn payments(
     item: &ItemInput,
     adjustment: &ItemAdjustment,
     month: CalendarMonth,
 ) -> Vec<BucketPayment> {
-    occurrences_paid(item, adjustment, month)
-        .filter(|occurrence| occurrence.settled.is_none())
-        .filter_map(|occurrence| {
-            let paid = occurrence.paid?;
-            Some(BucketPayment {
-                on: occurrence.on,
-                transaction: paid.transaction,
-                posted_on: paid.posted_on,
-                amount: paid.amount,
-            })
+    let bills = occurrences_paid(item, adjustment, month).filter_map(|one| one.bill);
+    let payments = bills.flat_map(|bill| {
+        bill.paid_by.iter().map(|paid| BucketPayment {
+            on: bill.id.on,
+            transaction: paid.transaction,
+            posted_on: paid.posted_on,
+            amount: Money {
+                minor_units: paid.amount_minor,
+                ..bill.amount
+            },
         })
-        .collect()
+    });
+    payments.collect()
 }
 
 fn goal_bucket(

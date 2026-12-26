@@ -160,15 +160,14 @@ pub(super) const ROWS: &[Row] = &[
         title: "Transactions",
         operation: "listTransactions",
         needs: Needs::Read,
-        lead: "Search transactions, newest first; every filter given must hold. `from` is \
-               included and `to` is not: October is `from` 2026-10-01 `to` 2026-11-01, unlike in \
-               `get_spending`. For more, send `next` as `after`; a sync between two pages can \
-               move a transaction, so one can show twice or on none. Accounts whose \
-               transactions this token can't read are left out without a word, so an empty page \
-               means nothing it can read. The answer is short: `left_out` says what is missing, \
-               and `view` `full` gives all of it, with `amount_raw`, which never says which way \
-               money moved: `amount` does. `flag` finds what asks for a look, reviewed or not: a \
-               possible duplicate may count twice until settled (see `list_review_queue`).",
+        lead: "Search transactions, newest first; every filter given must hold. October is `from` \
+               2026-10-01 `to` 2026-11-01, unlike in `get_spending`. For more, send `next` as \
+               `after`; a sync between two pages can move a transaction, so one can show twice \
+               or on none. Accounts whose transactions this token can't read are left out \
+               without a word, so an empty page means nothing it can read. `view` `full` adds \
+               `amount_raw`, which never says which way money moved: `amount` does. `flag` finds \
+               what asks for a look, reviewed or not: a possible duplicate may count twice until \
+               settled (see `list_review_queue`).",
         input: |operation| operation.input_compact(None),
         call: |mut call| {
             Box::pin(async move {
@@ -185,19 +184,18 @@ pub(super) const ROWS: &[Row] = &[
         operation: "listTransactions",
         needs: Needs::Read,
         lead: "What nobody has reviewed, newest first: `list_transactions`, with its filters and \
-               short answer. File it with `review_transactions`, and leave what you aren't sure \
-               of for a member. \
-               For more, send `next` as `after`, and end by reading the first page again, since a \
-               sync can move a transaction between pages.\n\n\
+               short answer. File it with `review_transactions`. What you aren't sure of or may \
+               not do, leave unreviewed and ask the member. For more, send `next` as `after`, \
+               and end by reading the first page again, since a sync can move a transaction \
+               between pages.\n\n\
                Before you file one, check `categorized_by` (`view` `full` or `get_transaction`): \
-               empty `splits` may be a category a person cleared, and a \
-               category there a person's choice or a rule's guess. Ask before you change what a \
-               person chose or cleared.\n\n\
-               A `possible_duplicate` may be the same purchase as its `duplicate_candidates`: \
-               both count until that is settled. Reviewing doesn't settle it, and takes it off \
-               this queue, still flagged. Compare them with `get_transaction`, then \
-               `merge_transactions` if one purchase or `dismiss_duplicate` if two. Not sure, or \
-               not allowed: leave it unreviewed and ask the member.",
+               empty `splits` may be a category a person cleared, and a category there a \
+               person's choice or a rule's guess. Ask before you change what a person chose or \
+               cleared.\n\n\
+               A `possible_duplicate` and its `duplicate_candidates` may be one purchase. Both \
+               count until that is settled: a review only takes it off this queue, still \
+               flagged. Compare them with `get_transaction`: `merge_transactions` if \
+               one, `dismiss_duplicate` if two.",
         input: |operation| operation.input_compact(Some(REVIEW_QUEUE_FILTER)),
         call: |mut call| {
             Box::pin(async move {
@@ -265,7 +263,7 @@ pub(super) const ROWS: &[Row] = &[
         operation: "getPlanItem",
         needs: Needs::ReadOne(AccountLevel::Transactions),
         lead: "One planned item, with the months marked paid or skipped. One this token can't \
-               see answers `not_found`, the same as one that doesn't exist.",
+               see answers `not_found`, as a missing one does.",
         input: as_operation,
         call: |mut call| {
             Box::pin(async move {
@@ -433,7 +431,7 @@ pub(super) const ROWS: &[Row] = &[
         needs: Needs::ReadEvery(AccountLevel::Transactions),
         lead: "Where each currency's cash is heading over the next 3 months if the plan holds, \
                and its `low_point` with what `causes` it. Send `days: false` unless you need the \
-               line day by day: it is long, and the low point comes either way. `projected` is \
+               long line day by day: the low point comes either way. `projected` is \
                the cash nothing has claimed, negative when it falls short. The emergency fund is \
                beside the line, never taken off it: `dips_into_emergency_fund` says whether the \
                low point goes below it. A later month's budgets come off on its first day.\n\n\
@@ -487,7 +485,7 @@ pub(super) const ROWS: &[Row] = &[
                without `transfer` categories.\n\n\
                What surprises: `partial_months` names a month not over yet: say so. Spending on a \
                goal is on its line in `goals`, not in its category. `uncategorized` outflows are \
-               in no line, and a deposit nobody has filed isn't here at all: `get_spending` has \
+               in no line, and a deposit nobody has filed isn't here: `get_spending` has \
                it in `uncategorized_inflows`, so look there before saying income is missing. A \
                possible duplicate counts, by the amount in `possible_duplicate`. `rollovers` \
                covers only the months asked for, so it moves with `from`.",
@@ -508,7 +506,7 @@ pub(super) const ROWS: &[Row] = &[
         operation: "getSpending",
         needs: Needs::ReadEvery(AccountLevel::Transactions),
         lead: "Where the money went, with income beside it, by category, group, payee or \
-               assignee. `from` and `to` are both included, unlike in `list_transactions`: October is 2026-10-01 to 2026-10-31. `monthly` makes a long \
+               assignee. October is 2026-10-01 to 2026-10-31, unlike in `list_transactions`. `monthly` makes a long \
                answer: send a small `limit` or a short period. Give each currency on its own, \
                never added.\n\n\
                What surprises: `uncategorized` outflows are in no line: say how much. \
@@ -533,9 +531,8 @@ pub(super) const ROWS: &[Row] = &[
         operation: "getNetWorth",
         needs: Needs::Read,
         lead: "What the household is worth over time, in its display currency: a point for each \
-               `day`, `week` or `month`. For why it moved, use `get_net_worth_change`. Send \
-               `account_points: false` for a much shorter answer without each account's own \
-               line.\n\n\
+               `day`, `week` or `month`. For why it moved, use `get_net_worth_change`. \
+               `account_points: false` leaves out each account's own line: much shorter.\n\n\
                `status` is `firm`, `provisional` (never give the number without its `cautions`) \
                or `unavailable` (`blockers` say why). Go by each one's `kind`. A `total` is \
                `null`, never a partial sum, when an account has no amount that day. A jump on an \

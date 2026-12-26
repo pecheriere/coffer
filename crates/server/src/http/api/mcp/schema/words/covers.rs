@@ -25,6 +25,11 @@ pub(super) const WORDS: &[Row] = &[
         "",
     ),
     (
+        "create_cover.from|0",
+        "Another bucket or a goal, by its planned item.",
+        "",
+    ),
+    (
         "create_cover.from|0.item",
         "Another bucket or a goal, by its planned item. UUIDv7",
         "Another bucket or a goal, by its planned item.",

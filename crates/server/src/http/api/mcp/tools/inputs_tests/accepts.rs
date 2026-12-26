@@ -71,7 +71,8 @@ fn of_schema(schema: &Value, defs: &JsonObject, inside: &[&str]) -> Result<Accep
     };
     for (keyword, value) in object {
         match (keyword.as_str(), value) {
-            ("description", Value::String(_)) => {}
+            // The second is OpenAPI's, which JSON Schema doesn't know and so ignores.
+            ("description", Value::String(_)) | ("discriminator", Value::Object(_)) => {}
             ("$ref", Value::String(target)) => {
                 let name = target.strip_prefix("#/$defs/").unwrap_or(target);
                 if inside.contains(&name) {

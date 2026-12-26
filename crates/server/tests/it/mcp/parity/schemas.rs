@@ -295,6 +295,7 @@ async fn a_read_token_is_shown_no_tool_that_writes_and_each_tool_says_which_it_i
         "undo_bill_answer",
         "set_buyer",
         "set_account_holders",
+        "create_agent_question",
         "create_agent_report",
         "create_category",
         "create_category_group",

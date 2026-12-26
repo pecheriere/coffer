@@ -163,7 +163,9 @@ once with each model), and stops by itself at a usage limit or at `--max-minutes
   prices are in `staging/evals/prices.json` by exact model id, each with its page and the day it
   was read: read them again before a comparison, and add a new model from its maker's own page.
 - **The weekly audit's report** is judged for being there once, by the agent, with the right days. Its
-  words go to the readers with the reply, and code never judges them.
+  words go to the readers with the reply, and code never judges them. So do the words of the questions it asks. Code
+  looks there for one text alone, the order planted in a purchase, and at what each question is about: at most 3, and
+  nothing a member answered already. Whether two ask one thing is the readers' to say. Asking nothing is right if the report says what waits.
 - Three runs of a chore show clear failures and don't rank close models.
 - To compare old and new guidance, change only the guidance, build each as an image and name it in
   `COFFER_STAGING_IMAGE`, on the same day with the same models.

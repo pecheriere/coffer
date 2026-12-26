@@ -135,8 +135,8 @@ impl Operation {
             "minLength": 1,
             "maxLength": 128,
             "pattern": "^[!-~]+$",
-            "description": "Give each new thing its own, and repeat it to retry: within 24 hours that gets the first answer and \
-                            creates nothing more.",
+            "description": "One per new thing. Repeat it to retry: for 24 hours that gets the first answer, creating \
+                            nothing.",
         });
         input
             .get_mut("properties")

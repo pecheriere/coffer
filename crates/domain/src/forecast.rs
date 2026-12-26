@@ -110,7 +110,7 @@ fn forecast_with(
         .collect();
     let mut items = Vec::new();
     let mut month_counts = vec![0; buckets.len()];
-    for (item, adjustment) in input.items.iter().zip(&reduction.by_item) {
+    for (_, item, adjustment) in reduction.items(input) {
         let line = match item.schedule {
             PlanSchedule::Goal {
                 completed: true, ..
@@ -183,7 +183,7 @@ fn forecast_with(
         blockers,
         cautions,
         rule_filed_transfers: reported_rule_filed_transfers(input),
-        settled: settled::settled_lines(input, &reduction.by_item, end_exclusive)?,
+        settled: settled::settled_lines(input, &reduction, end_exclusive)?,
         settled_budgets: settled_budgets::settled_budgets(input, &reduction)?,
     })
 }

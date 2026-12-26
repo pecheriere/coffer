@@ -18598,7 +18598,7 @@
           },
           "if_unanswered": {
             "type": "string",
-            "description": "What the agent says happens if nobody answers, plain text."
+            "description": "What the agent says stays as it is if nobody answers, plain text."
           },
           "last_day": {
             "type": "string",
@@ -28150,7 +28150,7 @@
           },
           "if_unanswered": {
             "type": "string",
-            "description": "What you will do, or leave, if nobody answers by the end of `last_day`. Plain text of 1 to\n200 characters on one line, at least one of them visible.",
+            "description": "What stays as it is if nobody answers by the end of `last_day`: silence is never a yes.\nPlain text of 1 to 200 characters on one line, at least one of them visible.",
             "maxLength": 200,
             "minLength": 1
           },

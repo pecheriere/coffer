@@ -11,8 +11,9 @@
 use jiff::civil::Date;
 
 use super::bill_matching::bills_looked_at_from;
-use super::reduction::ItemAdjustment;
+use super::reduction::Reduction;
 use super::{ForecastError, ForecastInput, ItemInput, SettledLine, count, money};
+use crate::bills::Bill;
 use crate::plan::{CalendarMonth, SettlementKind};
 
 /// Whether `item`'s occurrence on `on` is in a settled month.
@@ -31,31 +32,32 @@ pub(super) fn settlement_of(item: &ItemInput, on: Date) -> Option<SettlementKind
 
 /// The lines of what was settled and would have counted: occurrences from the first day the
 /// look-back reaches, since one passed before `as_of` would owe a gap or take a payment, up to
-/// the window's end. `by_item` holds the bills of each item, in input order.
+/// the window's end. A month settled in two currencies has a line for each.
 pub(super) fn settled_lines(
     input: &ForecastInput,
-    by_item: &[ItemAdjustment],
+    reduction: &Reduction,
     end_exclusive: Date,
 ) -> Result<Vec<SettledLine>, ForecastError> {
     let window = bills_looked_at_from(input.as_of)..end_exclusive;
     let mut lines = Vec::new();
-    for (item, adjustment) in input.items.iter().zip(by_item) {
+    for (_, item, adjustment) in reduction.items(input) {
         // By date, so that a month's are side by side.
-        let settled: Vec<(CalendarMonth, SettlementKind, Date)> = adjustment
+        let settled: Vec<(CalendarMonth, SettlementKind, &Bill)> = adjustment
             .bills
             .iter()
             .filter(|bill| window.contains(&bill.id.on))
             .filter_map(|bill| {
                 let month = CalendarMonth::of(bill.id.on).ok()?;
-                Some((month, bill.closed_by_word()?, bill.id.on))
+                Some((month, bill.closed_by_word()?, bill))
             })
             .collect();
         for of_month in settled.chunk_by(|one, other| (one.0, one.1) == (other.0, other.1)) {
             let Some(&(month, kind, _)) = of_month.first() else {
                 continue;
             };
-            let dates: Vec<Date> = of_month.iter().map(|&(_, _, on)| on).collect();
-            let occurrences = count(&dates)?;
+            let bills = of_month.iter().map(|&(_, _, bill)| bill);
+            let dates: Vec<Date> = bills.clone().map(|bill| bill.id.on).collect();
+            let cost = bills.map(|bill| i128::from(bill.amount.minor_units)).sum();
             lines.push(SettledLine {
                 source: item.source,
                 name: item.name.clone(),
@@ -63,11 +65,8 @@ pub(super) fn settled_lines(
                 category: item.category,
                 month,
                 kind,
-                occurrences,
-                amount: money(
-                    i128::from(item.amount.minor_units) * i128::from(occurrences),
-                    item.amount.currency,
-                )?,
+                occurrences: count(&dates)?,
+                amount: money(cost, item.amount.currency)?,
             });
         }
     }

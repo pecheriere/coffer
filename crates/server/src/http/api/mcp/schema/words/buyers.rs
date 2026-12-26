@@ -3,7 +3,36 @@
 use super::Row;
 
 pub(super) const WORDS: &[Row] = &[
+    ("list_buyers.after", "The `next` of the page before.", ""),
     ("set_buyer", "Who a bank's name is.", ""),
+    (
+        "set_buyer.is|0|0.member set_buyer.was|0|0.member",
+        "The member it is. UUIDv7",
+        "",
+    ),
+    // `periods`, beside it, says the same of each part.
+    (
+        "set_account_holders.was[]",
+        "The members who hold an account from a day until the next period starts.",
+        "",
+    ),
+    (
+        "set_account_holders.was[].from",
+        "The first day of the period (ISO 8601); `null` for the first one, which reaches back to \
+         the start.",
+        "",
+    ),
+    (
+        "set_account_holders.was[].members",
+        "Empty when the account is no one's in particular.",
+        "",
+    ),
+    (
+        "set_account_holders.members[] set_account_holders.periods[].members[] \
+         set_account_holders.was[].members[]",
+        "UUIDv7",
+        "",
+    ),
     (
         "set_buyer.candidate",
         "The `id` of a name, as `listBuyers` or `getNeedsALook` gave it. It says which name, and \

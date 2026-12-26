@@ -1,22 +1,35 @@
-//! What paid each bill of a month, or who closed it, as [`Bills`](bills::Bills) says for the
-//! buckets, covers and what needs a look.
+//! What each date of an item costs, what is still needed of it and what paid it, as
+//! [`Bills`](bills::Bills) says: the one place that reads that for the forecast, free money, the
+//! projection, what is coming, the buckets, covers and what needs a look.
+//!
+//! A bill says itself what it costs, which stays what it was when it was paid, whatever is planned
+//! since. A date after the last bill of its item is to come, at what is planned. One missing before
+//! that is no bill, and owes nothing. A budget and income have no bills, so theirs cost what is
+//! planned, as a hypothetical item's do.
 
 use jiff::civil::Date;
 
-use super::reduction::ItemAdjustment;
-use super::{CategorySpent, CoverInput, ForecastInput, ItemInput, PaidBy, SpentTransaction};
-use crate::bills;
+use super::reduction::{ItemAdjustment, is_bill};
+use super::{
+    CategorySpent, CoverInput, ForecastError, ForecastInput, ItemInput, PaidBy, SpentTransaction,
+    money,
+};
+use crate::bills::{self, BillState, ClosedBy, PaidWith};
 use crate::fx::RateBook;
-use crate::plan::{CalendarMonth, EmergencyFunds, SettlementKind};
+use crate::money::Money;
+use crate::plan::{CalendarMonth, EmergencyFunds};
 
-/// What paid one occurrence of a stored recurring bill or one-off outflow.
-pub(super) struct PaidOccurrence {
-    /// The day it is planned for.
-    pub(super) on: Date,
-    /// `None` when no transaction matched it, or a person settled it.
-    pub(super) paid: Option<PaidBy>,
-    /// What a person said of its month.
-    pub(super) settled: Option<SettlementKind>,
+/// One occurrence of a stored recurring bill or one-off outflow, all in one currency: the one that
+/// it is planned in, or that its bill keeps.
+pub(super) struct PaidOccurrence<'a> {
+    pub(super) cost: Money,
+    /// What was spent on it: what payments paid, or all it costs when it was paid in a way that
+    /// coffer doesn't see.
+    pub(super) spent: Money,
+    /// What is left to pay, before covers.
+    pub(super) left: Money,
+    /// `None` while there is nothing to say of it.
+    pub(super) bill: Option<&'a bills::Bill>,
 }
 
 impl ForecastInput {
@@ -62,21 +75,88 @@ impl ForecastInput {
     }
 }
 
-/// Each occurrence of `item`, a stored bill or one-off, in `month`, and what paid it.
-pub(super) fn occurrences_paid(
-    item: &ItemInput,
-    adjustment: &ItemAdjustment,
+impl ItemAdjustment {
+    /// What the date `on` of `item`, the item of this adjustment, costs, paid or not, in that item's
+    /// currency. `None` for one that is no bill, or whose bill is in another currency.
+    pub(super) fn cost_on(&self, item: &ItemInput, on: Date) -> Option<Money> {
+        if let Some(bill) = self.bill_on(on) {
+            return Some(bill.amount);
+        }
+        let is_history = self.owed_from.is_some_and(|from| on < from);
+        let is_before_the_last = self.last_bill_on.is_some_and(|last| on <= last);
+        let is_missing = is_bill(item) && (is_history || is_before_the_last);
+        (!is_missing && !self.is_elsewhere(on)).then_some(item.amount)
+    }
+
+    /// What is still needed for the date `on` of `item`, one from `as_of` on or in a budget's
+    /// month. `None` for one that no longer counts.
+    pub(super) fn needed_on(&self, item: &ItemInput, on: Date) -> Option<Money> {
+        if self.is_settled(on) || self.paid_ahead.binary_search(&on).is_ok() {
+            return None;
+        }
+        match self.bill_on(on) {
+            Some(bill) if matches!(bill.state, BillState::ToCome | BillState::Open) => {
+                Some(Money {
+                    minor_units: bill.held_minor,
+                    ..bill.amount
+                })
+            }
+            // A paid one gets here only on the last day of a closed month, where it isn't paid
+            // ahead. Of that forecast only the doubts are read, and they are about it too.
+            _ => self.cost_on(item, on),
+        }
+    }
+}
+
+/// The occurrences of `item`, a stored bill or one-off, in `month`, by date.
+pub(super) fn occurrences_paid<'a>(
+    item: &'a ItemInput,
+    adjustment: &'a ItemAdjustment,
     month: CalendarMonth,
-) -> impl Iterator<Item = PaidOccurrence> {
-    item.occurrences_in(month)
-        .into_iter()
-        .map(move |on| PaidOccurrence {
-            on,
-            paid: adjustment
-                .payments
-                .iter()
-                .find(|payment| payment.on == on)
-                .and_then(|payment| payment.paid_by),
-            settled: adjustment.bill_on(on).and_then(bills::Bill::closed_by_word),
+) -> impl Iterator<Item = PaidOccurrence<'a>> {
+    let dates = item.occurrences_in(month).into_iter();
+    dates.filter_map(move |on| {
+        let cost = adjustment.cost_on(item, on)?;
+        let bill = adjustment.bill_on(on);
+        let of_it = |minor_units| Money {
+            minor_units,
+            ..cost
+        };
+        let (spent, left) = bill.map_or((of_it(0), cost), |bill| match bill.closed_by {
+            Some(ClosedBy::SaidPaidAnotherWay | ClosedBy::PaidOutside) => (cost, of_it(0)),
+            _ => (of_it(bill.paid_minor), of_it(bill.left_minor)),
+        });
+        Some(PaidOccurrence {
+            cost,
+            spent,
+            left,
+            bill,
         })
+    })
+}
+
+/// The payment to name for `bill` once payments paid it, though several may have: the largest, and
+/// of equal ones the first. `None` for one that is open, whatever was paid of it.
+pub(super) fn largest_payment(bill: &bills::Bill) -> Option<&PaidWith> {
+    let is_paid = matches!(
+        bill.closed_by?,
+        ClosedBy::FullPayment | ClosedBy::ApproximatePayment | ClosedBy::SaidPaidInFull
+    );
+    let payments = bill.paid_by.iter().rev().filter(|_| is_paid);
+    payments.max_by_key(|one| one.amount_minor)
+}
+
+/// What paid `bill`, if payments did: [`largest_payment`], with what that one paid of it.
+pub(super) fn paid_by(bill: &bills::Bill) -> Result<Option<PaidBy>, ForecastError> {
+    let currency = bill.amount.currency;
+    let Some(one) = largest_payment(bill) else {
+        return Ok(None);
+    };
+    let paid = i128::from(one.amount_minor);
+    Ok(Some(PaidBy {
+        transaction: one.transaction,
+        posted_on: one.posted_on,
+        amount: money(paid, currency)?,
+        difference: money(paid - i128::from(bill.amount.minor_units), currency)?,
+    }))
 }

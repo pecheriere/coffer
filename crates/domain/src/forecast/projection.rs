@@ -127,7 +127,8 @@ pub fn compute_cash_projection(input: &ForecastInput) -> Result<CashProjection, 
         .map(|account| account.currency)
         .collect();
     let days = days(input.as_of, input.today, counted, income_lands_in)?;
-    let lines = lines(input, &forecast.totals, &days)?;
+    let reduction = reduction::reduce(input, days.end_exclusive, days.as_of)?;
+    let lines = lines(input, &reduction, &forecast.totals, &days)?;
 
     let in_use = forecast.totals.iter().map(|totals| totals.currency);
     let blockers = currency_blockers(forecast.blockers, input, in_use);
@@ -204,6 +205,7 @@ fn months_on(date: Date, months: u8) -> Result<Date, ForecastError> {
 /// moves nothing here either.
 fn lines<'a>(
     input: &'a ForecastInput,
+    reduction: &'a reduction::Reduction,
     totals: &[CurrencyTotals],
     days: &Days,
 ) -> Result<BTreeMap<Currency, Line<'a>>, ForecastError> {
@@ -219,8 +221,7 @@ fn lines<'a>(
             (totals.currency, line)
         })
         .collect();
-    let reduction = reduction::reduce(input, days.end_exclusive, days.as_of)?;
-    for (item, adjustment) in input.items.iter().zip(&reduction.by_item) {
+    for (_, item, adjustment) in reduction.items(input) {
         let Some(line) = lines.get_mut(&item.amount.currency) else {
             continue;
         };
@@ -253,13 +254,12 @@ fn add_outflow<'a>(
     days: &Days,
     line: &mut Line<'a>,
 ) -> Result<(), ForecastError> {
-    let amount = i128::from(item.amount.minor_units);
     let position = |on: Date| days.dates.partition_point(|&day| day < on);
     if is_stored_budget(item) {
         let need = still_needed(item, adjustment, days.as_of, days.budgets_until)?;
         let mut months: BTreeMap<Date, i128> = BTreeMap::new();
-        for on in need.dates {
-            *months.entry(on.first_of_month()).or_default() += amount;
+        for due in need.dates {
+            *months.entry(due.on.first_of_month()).or_default() += due.minor();
         }
         if adjustment.covered != 0 {
             months.entry(days.as_of.first_of_month()).or_default();
@@ -287,10 +287,10 @@ fn add_outflow<'a>(
         item,
     });
     let due = still_needed(item, adjustment, days.as_of, days.end_exclusive)?.dates;
-    let due = due.into_iter().map(|on| Claim {
-        at: position(on),
-        on,
-        amount,
+    let due = due.into_iter().map(|due| Claim {
+        at: position(due.on),
+        on: due.on,
+        amount: due.minor(),
         item,
     });
     let mut claims: Vec<Claim<'a>> = late.chain(due).collect();
@@ -337,10 +337,10 @@ fn add_income(
     if uncounted || !days.income_lands_in.contains(&item.amount.currency) {
         return Ok(());
     }
-    for on in still_needed(item, adjustment, days.as_of, days.end_exclusive)?.dates {
-        let at = days.dates.partition_point(|&day| day < on);
+    for due in still_needed(item, adjustment, days.as_of, days.end_exclusive)?.dates {
+        let at = days.dates.partition_point(|&day| day < due.on);
         if let Some(flows) = line.flows.get_mut(at) {
-            flows.inflows += i128::from(item.amount.minor_units);
+            flows.inflows += due.minor();
         }
     }
     line.income_soon.extend(due_soon(

@@ -20,7 +20,7 @@ use jiff::civil::Date;
 
 use super::{CoverInput, CoverMoves, Figures, Moves, as_last_month_left};
 use crate::forecast::buckets::{long_budgets, long_budgets_spent};
-use crate::forecast::reduction::{Reduction, is_stored_budget};
+use crate::forecast::reduction::{Reduction, all_items, is_stored_budget};
 use crate::forecast::{Caution, ForecastError, ForecastInput, ItemInput, LineSource, money};
 use crate::plan::{CalendarMonth, CoverSource};
 
@@ -66,7 +66,7 @@ pub(in crate::forecast) fn not_needed(
     reduction: &Reduction,
 ) -> Result<Vec<Caution>, ForecastError> {
     let month = month_of(input.as_of)?;
-    let covers = CoverMoves::read(input, month)?;
+    let covers = CoverMoves::read_with_bills(input, month, &reduction.kept, &reduction.by_item)?;
     if covers.given.is_empty() {
         return Ok(Vec::new());
     }
@@ -80,13 +80,9 @@ pub(in crate::forecast) fn not_needed(
     } else {
         (BTreeMap::new(), BTreeMap::new())
     };
-    let of_month = |is_side: &dyn Fn(&CoverInput) -> bool| -> i128 {
-        let sides = covers.given.iter().filter(|(cover, _)| is_side(cover));
-        sides.map(|(_, given)| given).sum()
-    };
 
     let mut said = Vec::new();
-    let of_items = input.items.iter().zip(&reduction.by_item);
+    let of_items = all_items(input, &reduction.kept).zip(&reduction.by_item);
     for ((item, adjustment), moves) in of_items.zip(&covers.moves) {
         let LineSource::PlannedItem { id } = item.source else {
             continue;
@@ -94,6 +90,13 @@ pub(in crate::forecast) fn not_needed(
         if !item.in_force.contains_month(month) {
             continue;
         }
+        // An item is one in each currency of its bills, and a cover is of one of them.
+        let is_its_own = |cover: &CoverInput| cover.amount.currency == item.amount.currency;
+        let of_month = |is_side: &dyn Fn(&CoverInput) -> bool| -> i128 {
+            let given = covers.given.iter();
+            let sides = given.filter(|(cover, _)| is_its_own(cover) && is_side(cover));
+            sides.map(|(_, given)| given).sum()
+        };
         let figures = if !is_stored_budget(item) {
             Figures::of_payments(item, adjustment, month)
         } else if let Some(&spent) = long_spent.get(&id) {
@@ -122,7 +125,7 @@ pub(in crate::forecast) fn not_needed(
         let mut unused = into - out_of - needed - held;
         for (position, (cover, given)) in covers.given.iter().enumerate().rev() {
             let of_cover = unused.min(*given);
-            if of_cover > 0 && cover.to == id {
+            if of_cover > 0 && cover.to == id && is_its_own(cover) {
                 unused -= of_cover;
                 let caution = Caution::CoverNotNeeded {
                     cover: cover.id,

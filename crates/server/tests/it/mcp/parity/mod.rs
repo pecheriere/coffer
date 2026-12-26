@@ -361,10 +361,13 @@ fn cases(household: &Household) -> Vec<Case> {
     cases
 }
 
-/// What agents changed, and a report left before the token's own are listed.
+/// What agents changed, and a report left and a question asked before the token's own are listed.
 fn report_cases() -> Vec<Case> {
     let report = json!({"from": "2026-10-01", "to": "2026-10-05", "text": "A quiet week.",
                         "findings": ["Nothing waits for a member."]});
+    let question = json!({"question": "Are the two coffees one purchase?",
+                          "answers": ["One", "Two"], "if_unanswered": "Both go on counting.",
+                          "last_day": "2027-01-20"});
     vec![
         get(
             "get_agent_activity",
@@ -383,6 +386,19 @@ fn report_cases() -> Vec<Case> {
             "list_agent_reports",
             json!({"limit": 1}),
             "/api/v1/agent-reports?limit=1",
+        ),
+        Case {
+            tool: "create_agent_question",
+            arguments: question.clone(),
+            method: Method::POST,
+            uri: "/api/v1/agent-questions".to_owned(),
+            body: Some(question),
+        },
+        get("list_agent_questions", json!({}), "/api/v1/agent-questions"),
+        get(
+            "list_agent_questions",
+            json!({"state": "open", "limit": 1}),
+            "/api/v1/agent-questions?state=open&limit=1",
         ),
     ]
 }

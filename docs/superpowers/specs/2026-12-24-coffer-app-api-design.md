@@ -488,8 +488,8 @@ As built:
 
 **A question is new.** `createAgentQuestion`:
 
-- At most 3 open per agent when it asks. The question in up to 300 characters, 2 to 4 answers of up to 60, what happens if nobody
-  answers (required), an optional transaction or plan item it is about, and a last day.
+- At most 3 open per agent when it asks. The question in up to 300 characters, 2 to 4 answers of up to 60, what stays as it is if
+  nobody answers (required: silence is never consent), an optional transaction or plan item it is about, and a last day.
 - `answerAgentQuestion` takes one of the answers. **Only a person can answer**: an agent must not answer for the
   household. The policy gets a requirement for it that names `Session` and `App`. Today only the app has a way to
   answer; no page does yet.
@@ -520,6 +520,10 @@ As built:
 - The audit log names who asked and who answered, with the question's id and not which answer. Asking isn't counted in
   what agents did.
 - `listAgentQuestions` takes `state`, so the app finds the open ones at once.
+- Over MCP: `create_agent_question` and `list_agent_questions`, and no tool that answers. The weekly audit begins with
+  the answers and ends with what waits for a member. **Nothing marks an answer as acted on:** the audit takes those
+  given since the day before the last report's `to`, one day more than needed, and skips what `about` shows is done, or changed by a person since. So an
+  answer without an `about`, or one whose effect doesn't show there, can be looked at twice.
 - For the app: show the question and its answers under the agent's name, isolate the direction of each text, answers
   included, and clip each to its own box, as for a report.
 
