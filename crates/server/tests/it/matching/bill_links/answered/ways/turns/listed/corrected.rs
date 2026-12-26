@@ -311,27 +311,6 @@ impl Kept {
         }
     }
 
-    /// Takes in a turn after which a payment leaves more or less of the same link short, as another
-    /// word on it weighs more or is gone. What people linked never came to more than the payment, so
-    /// its bank took that: it is short where the words put it now (§6). Of one that ever showed `others`
-    /// of its records nobody can say.
-    fn shifted(&mut self, bill: BillId, (had, has): (&Payments, &Payments), others: &Links) {
-        let before = had.short_of(bill);
-        for (id, (given, short)) in has.short_of(bill) {
-            let Some((_, was_short)) = before.get(&id).filter(|(had, _)| *had == given) else {
-                continue;
-            };
-            let more = short - was_short;
-            if more == 0 {
-                continue;
-            }
-            let is_a_banks = more < 0 || !others.contains(&id);
-            let off = self.off.entry(id).or_default();
-            off.most = (off.most + more).max(0);
-            off.least = (off.least + if is_a_banks { more } else { 0 }).max(0);
-        }
-    }
-
     /// What was taken off a payment that was merged goes along with its link, or not.
     fn merged(&mut self, bill: BillId, (had, has): (&Payments, &Payments)) {
         let gone = had.gone(has);
@@ -352,9 +331,8 @@ impl Kept {
     }
 }
 
-/// Every bill, and the payments that ever took in another or showed another of their records.
 #[derive(Default)]
-pub(super) struct Corrected(BTreeMap<BillId, Kept>, Links);
+pub(super) struct Corrected(BTreeMap<BillId, Kept>);
 
 fn is_closed(bill: &Bill) -> bool {
     ["paid", "skipped"].contains(&bill.shown["state"].as_str().unwrap())
@@ -434,10 +412,6 @@ impl Corrected {
         (was, is): States,
         (had, has): (&Payments, &Payments),
     ) {
-        let linked = has.links.iter().map(|link| link.transaction);
-        self.1
-            .extend(linked.filter(|id| had.takes_in_another(has, *id)));
-        self.1.extend(had.others(has));
         for (bill, mut kept) in std::mem::take(&mut self.0) {
             if bill.item != item {
                 self.0.insert(bill, kept);
@@ -460,11 +434,6 @@ impl Corrected {
                 kept.holds_beside_a_bank(bill, (was, is), (had, has));
             } else if one.kind == MERGES {
                 kept.merged(now, (had, has));
-            } else if bill == now && !has.short_of(now).is_empty() {
-                kept.shifted(now, (had, has), &self.1);
-            }
-            if one.is_a_banks() || one.kind == MERGES {
-                // Asked above.
             } else if was.is_paused && !is.is_paused {
                 // What banks left of its payments meanwhile is asked now.
                 kept.is_judged_for_too_little(bill, (was, is), (had, has), &paid);

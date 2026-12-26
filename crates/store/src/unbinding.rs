@@ -108,7 +108,6 @@ impl StoreTx {
         .execute(&mut *self.tx)
         .await
         .map_err(StoreError::from_sqlx)?;
-        self.hand_made_less_over(id).await?;
         sqlx::query(
             "UPDATE transaction_sources AS s \
              SET left_transaction_id = transaction_id, transaction_id = NULL, \

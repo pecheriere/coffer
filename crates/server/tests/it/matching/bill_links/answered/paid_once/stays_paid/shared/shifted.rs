@@ -1,6 +1,6 @@
 //! One payment paid two bills, its bank made it less, and then somebody's word decides which of the two
-//! is short of what the bank took (bill matching design §5, §6). What a bill costs never hangs on
-//! whether another write that says nothing of it came by.
+//! is short of it (bill matching design §5, §6). That write looks at the other bill too: what a bill
+//! costs never hangs on whether another write that says nothing of it came by.
 
 use super::super::super::super::reached::AtBank;
 use super::*;
@@ -37,6 +37,22 @@ impl Split {
         split
     }
 
+    /// The bank makes the 500 only 400. The 50 of them and 10 of another payment, which is given back
+    /// too, paid the 60 that the rent cost, and 1,000 are planned since.
+    async fn paid_at_60() -> (Self, TransactionId) {
+        let rent = rent().await;
+        let more = rent.pays_clothes("2026-11-09", 10).await;
+        let split = Self::of(rent).await;
+        split.rent.bank_corrects(&split.paid, 400).await;
+        split.rent.is_told(false, paid_by(NOVEMBER, more)).await;
+        split.rent.change(&plans(60)).await;
+        split.rent.change(&plans(1_000)).await;
+        split
+            .stands("before", json!(["paid", 60, 0, [50, 10]]))
+            .await;
+        (split, more)
+    }
+
     /// Somebody says that the payment paid the storage. By Alice's word, the storage's 450 come before
     /// the agent's 50 for the rent, and all of the 400 are the storage's.
     async fn all_paid_the_storage(&mut self, by_agent: bool) {
@@ -58,22 +74,26 @@ impl Split {
     }
 
     /// The rent's bill `stands` like this now, and still after a write that says nothing of it.
-    async fn goes_on(&self, stands: Value) {
-        self.stands("at once", stands.clone()).await;
+    async fn goes_on(&self, case: &str, stands: Value) {
+        let at_once = format!("{case}, at once");
+        self.stands(&at_once, stands.clone()).await;
         self.is_reached().await;
-        self.stands("after another write", stands).await;
+        let later = format!("{case}, after another write");
+        self.stands(&later, stands).await;
     }
 }
 
-/// Had the bank taken nothing, 50 of the 500 would be left for the rent beside Alice's 450, and pay
-/// the 1 that it cost. So it goes on costing 1, and 1 is left to pay.
+/// By Alice's word nothing is left of the payment for the rent, and nothing is noted as taken off its
+/// link: what the bank took was the storage's. So the rent is open at the 1,000 planned now, and at once.
 #[tokio::test]
-async fn a_bill_left_short_by_a_word_and_a_bank_keeps_its_amount() {
+async fn a_bill_left_short_by_a_word_opens_at_once() {
     let mut split = Split::paid_at_1().await;
 
     split.all_paid_the_storage(false).await;
 
-    split.goes_on(json!(["open", 1, 1, []])).await;
+    split
+        .goes_on("said", json!(["open", 1_000, 1_000, []]))
+        .await;
 }
 
 /// The agent says again what it said: nothing moves, and the rent has its 50.
@@ -83,31 +103,35 @@ async fn the_same_word_of_an_agent_takes_nothing_from_a_bill() {
 
     split.all_paid_the_storage(true).await;
 
-    split.goes_on(json!(["paid", 1, 0, [50]])).await;
+    split.goes_on("said", json!(["paid", 1, 0, [50]])).await;
 }
 
 /// It is December, and the bill is one of last month.
 #[tokio::test]
-async fn a_bill_of_last_month_left_short_keeps_its_amount() {
+async fn a_bill_of_last_month_left_short_opens_at_once() {
     let mut split = Split::paid_at_1().await;
     let passed = jiff::SignedDuration::from_hours(24 * 20);
     split.rent.world.server.clock.advance(passed);
 
     split.all_paid_the_storage(false).await;
 
-    split.goes_on(json!(["open", 1, 1, []])).await;
+    split
+        .goes_on("said", json!(["open", 1_000, 1_000, []]))
+        .await;
 }
 
-/// The rent is paused as Alice says it, and costs what it did as it is taken up.
+/// The rent is paused as Alice says it, and is open at the 1,000 planned now as it is taken up.
 #[tokio::test]
-async fn a_paused_bill_left_short_keeps_its_amount() {
+async fn a_paused_bill_left_short_is_open_as_it_is_taken_up() {
     let mut split = Split::paid_at_1().await;
     split.rent.change(&json!({"active": false})).await;
 
     split.all_paid_the_storage(false).await;
 
     split.rent.change(&json!({"active": true})).await;
-    split.goes_on(json!(["open", 1, 1, []])).await;
+    split
+        .goes_on("taken up", json!(["open", 1_000, 1_000, []]))
+        .await;
 }
 
 /// 50 closed a rent of 1,000, as it is approximate or as that was all of it. 800 are planned since.
@@ -133,57 +157,58 @@ async fn a_bill_closed_for_less_opens_at_once_as_nothing_is_left_for_it() {
 
         split.all_paid_the_storage(false).await;
 
-        split.goes_on(json!(["open", 800, 800, []])).await;
+        let case = format!("approximate: {is_approximate}");
+        split.goes_on(&case, json!(["open", 800, 800, []])).await;
     }
 }
 
-/// The 50 and 10 of another payment paid the 60 that the rent cost, and Alice's word leaves it 50 short.
-/// She then says that only 350 paid the storage, so the 50 are the rent's again and it is paid. The
-/// bank took nothing of those: without the 10, the 50 never paid the 60, and it is open at the 1,000
-/// planned now.
+/// Alice's word leaves the rent 50 short of its 60, so it is open at the 1,000 planned now, of which the
+/// 10 are paid. She then says that only 350 paid the storage, so the 50 are the rent's again: 60 of the
+/// 1,000 are paid. Without the 10, 50 are.
 #[tokio::test]
-async fn what_a_word_gives_back_to_a_bill_no_bank_took() {
-    let rent = rent().await;
-    let more = rent.pays_clothes("2026-11-09", 10).await;
-    let mut split = Split::of(rent).await;
-    split.rent.bank_corrects(&split.paid, 400).await;
-    split.rent.is_told(false, paid_by(NOVEMBER, more)).await;
-    split.rent.change(&plans(60)).await;
-    split.rent.change(&plans(1_000)).await;
+async fn what_a_word_gives_back_to_a_bill_pays_what_is_planned_now() {
+    let (mut split, more) = Split::paid_at_60().await;
     split.all_paid_the_storage(false).await;
-    split.goes_on(json!(["open", 60, 50, [10]])).await;
+    split
+        .goes_on("short", json!(["open", 1_000, 990, [10]]))
+        .await;
 
     let less = (OF_STORAGE, split.paid.paid, 350);
     let storage = split.storage.clone();
     split.rent.paid_the_storage(false, &storage, less).await;
-    split.goes_on(json!(["paid", 60, 0, [50, 10]])).await;
+    split
+        .goes_on("back", json!(["open", 1_000, 940, [50, 10]]))
+        .await;
     let not_hers = json!({"not_paid_by": [more]});
     split.rent.is_told(false, not_hers).await;
 
-    split.goes_on(json!(["open", 1_000, 950, [50]])).await;
+    split
+        .goes_on("refused", json!(["open", 1_000, 950, [50]]))
+        .await;
 }
 
 /// The bank gives some of the 100 back after Alice's word. Up to 450 it is the storage's, and what is
-/// more pays the rent again.
+/// more pays the rent again, of the 1,000 that it costs since her word.
 #[tokio::test]
 async fn what_a_bank_gives_back_later_pays_the_bill_left_short() {
     for (given_back, stands) in [
-        (440, json!(["open", 1, 1, []])),
-        (460, json!(["paid", 1, 0, [10]])),
-        (500, json!(["paid", 1, 0, [50]])),
+        (440, json!(["open", 1_000, 1_000, []])),
+        (460, json!(["open", 1_000, 990, [10]])),
+        (500, json!(["open", 1_000, 950, [50]])),
     ] {
         let mut split = Split::paid_at_1().await;
         split.all_paid_the_storage(false).await;
 
         split.rent.bank_corrects(&split.paid, given_back).await;
 
-        split.goes_on(stands).await;
+        let case = format!("back to {given_back}");
+        split.goes_on(&case, stands).await;
     }
 }
 
 /// Another record of the 400 is merged into them, before Alice's word or after it.
 #[tokio::test]
-async fn a_bill_left_short_keeps_its_amount_as_its_payment_is_merged() {
+async fn a_bill_left_short_opens_at_once_whenever_its_payment_is_merged() {
     for is_merged_first in [true, false] {
         let mut split = Split::paid_at_1().await;
         let same = split.rent.has_another_record(8, 400).await;
@@ -195,7 +220,10 @@ async fn a_bill_left_short_keeps_its_amount_as_its_payment_is_merged() {
             split.rent.joins(split.paid.paid, same).await;
         }
 
-        split.goes_on(json!(["open", 1, 1, []])).await;
+        let case = format!("merged first: {is_merged_first}");
+        split
+            .goes_on(&case, json!(["open", 1_000, 1_000, []]))
+            .await;
     }
 }
 
@@ -231,5 +259,7 @@ async fn a_bill_left_short_by_no_bank_opens_at_once() {
 
     split.all_paid_the_storage(false).await;
 
-    split.goes_on(json!(["open", 1_000, 1_000, []])).await;
+    split
+        .goes_on("said", json!(["open", 1_000, 1_000, []]))
+        .await;
 }

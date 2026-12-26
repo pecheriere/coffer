@@ -19,7 +19,6 @@ use super::BillAnswerInput;
 use super::links::Links;
 use super::outcome::{Outcome, SaidPaid, is_closed_by_payments};
 use super::written::{Written, by_whom};
-use crate::bills::follow_words;
 use crate::bills::stored::StoredBills;
 use crate::bills::whose::{About, Speaker};
 use crate::ledger::LedgerError;
@@ -125,7 +124,6 @@ impl<'a> Writer<'a> {
             created_at: self.now,
             ..link
         };
-        self.links.is_spoken_of(record.transaction);
         self.tx.put_bill_payment(&record).await?;
         self.links.put(record);
         let (on, paid) = (record.bill.on, record.amount_minor);
@@ -134,15 +132,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Has what banks took off the payments spoken of follow what was said. Call it before bills are
-    /// matched.
-    pub(super) async fn follow_words(&mut self) -> Result<(), LedgerError> {
-        let said = self.links.spoken_of();
-        Ok(follow_words(self.tx, said).await?)
-    }
-
     pub(super) async fn unlink(&mut self, link: &BillPaymentRecord) -> Result<(), LedgerError> {
-        self.links.is_spoken_of(link.transaction);
         self.tx
             .delete_bill_payment(link.transaction, link.bill)
             .await?;

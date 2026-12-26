@@ -11,7 +11,6 @@ use coffer_domain::money::Money;
 use coffer_store::{BillPaymentRecord, LinkMadeBy, SaidBy};
 use jiff::civil::Date;
 
-use crate::bills::PartsSaid;
 use crate::bills::stored::{LinkIdle, NoBill, StoredBills};
 
 /// Who made a link, unless coffer did.
@@ -39,8 +38,6 @@ pub(super) struct Links {
     unread: BTreeSet<(TransactionId, BillId)>,
     bills: BTreeMap<BillId, Asks>,
     payments: BTreeMap<TransactionId, Money>,
-    /// The links that each payment spoken of had, since that was last asked.
-    before: BTreeMap<TransactionId, Vec<BillLink>>,
 }
 
 impl Links {
@@ -62,7 +59,6 @@ impl Links {
             unread: BTreeSet::new(),
             bills: bills.collect(),
             payments: BTreeMap::new(),
-            before: BTreeMap::new(),
         };
         for link in stored.links() {
             if let Some(row) = stored.payments.get(&link.transaction) {
@@ -88,30 +84,6 @@ impl Links {
     /// `payment` is of `amount`.
     pub(super) fn know(&mut self, payment: TransactionId, amount: Money) {
         self.payments.insert(payment, amount);
-    }
-
-    fn all_of(&self, payment: TransactionId) -> Vec<BillLink> {
-        let of = self.of_payment.get(&payment).into_iter().flatten();
-        of.map(|(_, link)| link.link()).collect()
-    }
-
-    /// Somebody's word is about to change a link of `payment`.
-    pub(super) fn is_spoken_of(&mut self, payment: TransactionId) {
-        if !self.before.contains_key(&payment) {
-            let all = self.all_of(payment);
-            self.before.insert(payment, all);
-        }
-    }
-
-    /// The payments spoken of since this was last asked, each with the links it had and those it has.
-    pub(super) fn spoken_of(&mut self) -> Vec<PartsSaid> {
-        let before = std::mem::take(&mut self.before).into_iter();
-        let said = before.map(|(payment, had)| PartsSaid {
-            payment,
-            had,
-            has: self.all_of(payment),
-        });
-        said.collect()
     }
 
     /// Has `link` in the place of the one its payment has with its bill.

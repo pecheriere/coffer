@@ -218,19 +218,6 @@ impl Payments {
         shares.collect()
     }
 
-    /// What each payment that is there leaves short of what somebody linked of it to `bill`, beside the
-    /// amount they linked.
-    pub(super) fn short_of(&self, bill: BillId) -> BTreeMap<TransactionId, (i64, i64)> {
-        let paid = self.paid_of(bill);
-        let by_hand = self.of(bill).filter(|link| !is_coffers(link));
-        let short = by_hand.filter_map(|link| {
-            let paid = paid.get(&link.transaction)?;
-            let given = link.amount_minor;
-            Some((link.transaction, (given, given - paid)))
-        });
-        short.collect()
-    }
-
     /// The payments whose bank only corrected them.
     pub(super) fn corrected(&self, now: &Self) -> BTreeSet<TransactionId> {
         let both = self.all.iter().filter_map(|(id, had)| {

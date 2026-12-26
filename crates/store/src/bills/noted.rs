@@ -115,9 +115,29 @@ impl StoreTx {
                 .await
                 .map_err(StoreError::from_sqlx)?;
         if is_touched {
+            self.note_items_beside().await?;
             self.note_reached().await?;
             matcher.match_touched(self).await?;
         }
+        Ok(())
+    }
+
+    /// Notes the items that share a payment with one that was touched. What one bill has of a payment
+    /// says what is left of it for the others, so a word on the one can leave another short, and that
+    /// one is looked at by the same write. A link that goes leaves the others no less.
+    async fn note_items_beside(&mut self) -> Result<(), StoreError> {
+        sqlx::query(
+            // From the few items that are noted, over their own links alone.
+            "INSERT INTO bills_to_match (item_id) \
+             SELECT DISTINCT beside.item_id FROM bills_to_match AS noted \
+             CROSS JOIN bill_payments AS link ON link.item_id = noted.item_id \
+             CROSS JOIN bill_payments AS beside ON beside.transaction_id = link.transaction_id \
+             AND beside.item_id <> link.item_id \
+             WHERE noted.waits = 0 ON CONFLICT (item_id) DO UPDATE SET waits = 0",
+        )
+        .execute(&mut *self.tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
         Ok(())
     }
 
