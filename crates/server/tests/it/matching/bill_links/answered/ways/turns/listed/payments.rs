@@ -48,10 +48,11 @@ pub(super) struct Payments {
     /// to such an item goes only once the item isn't paused any more, and pays nothing until then.
     refused: BTreeMap<(TransactionId, PlannedItemId), u8>,
     /// Those that count for nothing for now: of a day to come, on an account that is left out, or
-    /// maybe duplicates.
+    /// maybe duplicates that nobody said paid a bill.
     pub(super) left_out: BTreeSet<TransactionId>,
     /// Those with coffer's link by a name to an item of which no name in force fits them any more. One
-    /// that is only proposed, or refused, is in force nowhere.
+    /// that is only proposed, or refused, is in force nowhere. And those with its link by their amount
+    /// that are filed otherwise than the bill is.
     nameless: BTreeSet<(TransactionId, PlannedItemId)>,
 }
 
@@ -113,9 +114,11 @@ impl Payments {
         for id in all.keys() {
             let stored = tx.get_transaction(*id).await.unwrap();
             let account = tx.get_account(stored.account).await.unwrap();
+            let mut by_hand = links.iter().filter(|link| !is_coffers(link));
+            let is_said = by_hand.any(|link| link.transaction == *id);
             if stored.posted_on > today
                 || !account.include_in_forecast
-                || stored.flags.contains(&TransactionFlag::PossibleDuplicate)
+                || stored.flags.contains(&TransactionFlag::PossibleDuplicate) && !is_said
             {
                 left_out.insert(*id);
             }
@@ -123,11 +126,20 @@ impl Payments {
         let mut names = stored.names;
         names.retain(|one| one.state == BillNameState::Confirmed);
         let mut nameless = BTreeSet::new();
-        for link in links.iter().filter(|one| one.made_by == LinkMadeBy::Name) {
-            let (id, item) = (link.transaction, link.bill.item);
+        for link in links.iter().filter(|link| is_coffers(link)) {
+            let (id, BillId { item, on }) = (link.transaction, link.bill);
             let stored = tx.get_transaction(id).await.unwrap();
-            let mut of_item = names.iter().filter(|one| one.item == item);
-            if !of_item.any(|one| is_named(&stored, &one.name)) {
+            let rests = if link.made_by == LinkMadeBy::Name {
+                let mut of_item = names.iter().filter(|one| one.item == item);
+                of_item.any(|one| is_named(&stored, &one.name))
+            } else {
+                let month = coffer_domain::plan::CalendarMonth::of(on).unwrap();
+                let planned = tx.get_planned_item(item, month).await.unwrap();
+                let category = planned.values_in(month).category;
+                let mut parts = stored.splits.iter();
+                parts.all(|part| part.category == category && part.goal.is_none())
+            };
+            if !rests {
                 nameless.insert((id, item));
             }
         }
@@ -140,10 +152,25 @@ impl Payments {
         }
     }
 
-    /// Whether no name in force of the item of `link`, which rests on one, fits its payment. Its names
-    /// are read with the links, so it is asked of those there were before the turn.
+    /// Whether no name in force of the item of `link`, which rests on one, fits its payment, or whether
+    /// that is filed elsewhere if its amount decided. What it rests on is read with the links, so it is
+    /// asked of those there were before the turn.
     pub(super) fn is_nameless(&self, link: &BillPaymentRecord) -> bool {
         self.nameless.contains(&(link.transaction, link.bill.item))
+    }
+
+    /// Whether the payment pays the bills it is linked to on this day.
+    pub(super) fn pays_now(&self, id: TransactionId) -> bool {
+        self.all.get(&id).is_some_and(|one| one.is_there) && !self.left_out.contains(&id)
+    }
+
+    /// Whether another payment was merged into it since.
+    pub(super) fn takes_in_another(&self, now: &Self, id: TransactionId) -> bool {
+        let both = self.all.get(&id).zip(now.all.get(&id));
+        both.is_some_and(|(had, has)| {
+            let mut records = has.records.keys();
+            records.any(|name| !had.records.contains_key(name))
+        })
     }
 
     /// Whether nobody of more weight said that the payment of `link` doesn't pay its item.

@@ -309,8 +309,9 @@ impl Life {
             }
         }
         for beside in self.left_out.values_mut() {
-            if beside.remove(&gone.id) {
-                beside.insert(kept.id);
+            // The two are one payment, which counted all along if either did.
+            if let Some(has_counted) = beside.remove(&gone.id) {
+                *beside.entry(kept.id).or_default() |= has_counted;
             }
         }
         // Whether the merge asks about another payment of these banks is a rule of its own.
@@ -541,6 +542,9 @@ impl Life {
         }
         self.left_out
             .retain(|(at, one), _| after[*at].has_coffers(*one, !marked.contains(one)));
+        for ((at, one), beside) in &mut self.left_out {
+            after[*at].follows(*one, beside, &self.payments);
+        }
         if after.iter().all(|item| item.is_active) {
             for one in &mut self.payments {
                 one.is_refiled &= one.mark.is_some();

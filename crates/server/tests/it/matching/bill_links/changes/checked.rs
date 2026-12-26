@@ -35,9 +35,11 @@ pub(super) struct Approximate {
 type Links = BTreeMap<TransactionId, Link>;
 /// Links by the place of their bill's item and their payment.
 pub(super) type LinksOf = BTreeSet<(usize, TransactionId)>;
-/// The same, each with the payments that were linked to its bill as its own was left out, itself among
-/// them.
-pub(super) type LeftOut = BTreeMap<(usize, TransactionId), BTreeSet<TransactionId>>;
+/// The payments that were linked to the bill of a link as its own was left out, itself among them, and
+/// whether each has counted ever since. One that stopped once never does again.
+pub(super) type Beside = BTreeMap<TransactionId, bool>;
+/// The links left out, by the place of their bill's item and their payment.
+pub(super) type LeftOut = BTreeMap<(usize, TransactionId), Beside>;
 
 /// An answer: what, by whom and when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,11 +308,32 @@ impl Item {
         })
     }
 
-    /// The payments linked to the bill that `payment` is linked to, itself among them.
-    pub fn linked_beside(&self, payment: TransactionId) -> BTreeSet<TransactionId> {
+    /// The links of the bill that `payment` is linked to, its own among them.
+    fn links_beside(&self, payment: TransactionId) -> Option<&Links> {
         let mut links = self.links.values();
-        let links = links.find(|links| links.contains_key(&payment));
-        links.into_iter().flat_map(Links::keys).copied().collect()
+        links.find(|links| links.contains_key(&payment))
+    }
+
+    /// The payments of the bill that `payment` is linked to, as it stops counting.
+    pub fn linked_beside(&self, payment: TransactionId) -> Beside {
+        let links = self.links_beside(payment);
+        let links = links.into_iter().flat_map(Links::keys);
+        links.map(|one| (*one, true)).collect()
+    }
+
+    /// Takes in what `payments` are now of what was linked `beside` the left out `payment`. One that
+    /// counts for nothing now didn't pay all along, and never did again. One whose link went is no
+    /// more one of them, though it may be linked anew.
+    pub fn follows(&self, payment: TransactionId, beside: &mut Beside, payments: &[Payment]) {
+        let Some(links) = self.links_beside(payment) else {
+            return;
+        };
+        beside.retain(|one, _| links.contains_key(one));
+        for (one, has_counted) in beside {
+            let of = payments.iter().find(|payment| payment.id == *one);
+            let mark = of.and_then(|payment| payment.mark);
+            *has_counted &= counts(mark, &links[one]);
+        }
     }
 
     /// The dates of its first bills.
@@ -433,6 +456,16 @@ pub(super) struct Household<'a> {
     pub renamed: &'a LinksOf,
     /// coffer's links whose payment was marked, and that nothing has let it judge since.
     pub left_out: &'a LeftOut,
+}
+
+/// Whether a payment with this `mark` counts for the bill of `link`. What may be a duplicate counts if
+/// somebody said that it paid that bill.
+fn counts(mark: Option<Mark>, link: &Link) -> bool {
+    match mark {
+        None => true,
+        Some(Mark::Duplicate) => is_somebodys(link),
+        Some(Mark::Transfer(_)) => false,
+    }
 }
 
 /// Whether a biller who also sells other things may have been paid `paid` for a bill of which
@@ -635,14 +668,9 @@ impl Household<'_> {
     /// `bill` with the links that count.
     fn counted(&self, bill: &Bill) -> Bill {
         let mut counted = bill.clone();
-        counted.links.retain(|payment, link| {
-            let mark = self.payment(*payment).and_then(|one| one.mark);
-            match mark {
-                None => true,
-                Some(Mark::Duplicate) => is_somebodys(link),
-                Some(Mark::Transfer(_)) => false,
-            }
-        });
+        counted
+            .links
+            .retain(|payment, link| counts(self.payment(*payment).and_then(|one| one.mark), link));
         counted
     }
 
@@ -661,10 +689,8 @@ impl Household<'_> {
             some.links.retain(|payment, _| is_one(payment));
             some
         };
-        let since = of(&|payment| !beside.contains(payment));
-        // One that was left out itself until now didn't pay it all along.
-        let all_along =
-            of(&|payment| beside.contains(payment) && !self.left_out.contains_key(&(at, *payment)));
+        let since = of(&|payment| !beside.contains_key(payment));
+        let all_along = of(&|payment| beside.get(payment) == Some(&true));
         let is_closed_since = since.is_paid_by_its_links() && !all_along.is_paid_by_its_links();
         !is_somebodys(link)
             && self.payment(id).is_some_and(|one| one.mark.is_none())

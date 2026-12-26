@@ -36,8 +36,9 @@ enum Paid {
 /// What happened to a payment of a bill since it is left out.
 #[derive(Clone, Default)]
 struct Out {
-    /// Those that were linked to the bill as it was left out and are still.
-    beside: BTreeSet<TransactionId>,
+    /// Those that were linked to the bill as it was left out and are still, and whether each has paid
+    /// it ever since. One that stopped once, whoever linked it, never paid it all along again.
+    beside: BTreeMap<TransactionId, bool>,
     /// Whether the name that its link rests on was taken off, though it may have been given again.
     lost_its_name: bool,
 }
@@ -84,31 +85,41 @@ impl Kept {
         let before: BTreeSet<_> = had.of(bill).map(|link| link.transaction).collect();
         let linked: BTreeSet<_> = has.of(now).map(|link| link.transaction).collect();
         let new: Vec<_> = linked.difference(&before).copied().collect();
+        let takes_in = linked.iter().copied();
+        let takes_in = takes_in.filter(|id| new.contains(id) || had.takes_in_another(has, *id));
+        let takes_in: Vec<_> = takes_in.collect();
         for gone in had.gone(has) {
             if let Some(out) = self.out.remove(&gone) {
                 self.out.extend(new.iter().map(|id| (*id, out.clone())));
             }
+            // The two are one payment, which paid all along if either did.
             for out in self.out.values_mut() {
-                if out.beside.contains(&gone) {
-                    out.beside.extend(&new);
+                if let Some(paid_all_along) = out.beside.get(&gone).copied() {
+                    for id in &takes_in {
+                        *out.beside.entry(*id).or_default() |= paid_all_along;
+                    }
                 }
             }
         }
         let is_out = |id: &TransactionId| linked.contains(id) && has.left_out.contains(id);
         self.out
             .retain(|id, _| is_out(id) || waits && linked.contains(id));
+        let beside: BTreeMap<_, _> = before.iter().map(|id| (*id, true)).collect();
         for id in linked.iter().filter(|id| is_out(id)) {
             let out = self.out.entry(*id).or_insert_with(|| Out {
-                beside: before.clone(),
+                beside: beside.clone(),
                 lost_its_name: false,
             });
             // It had come back while the item was paused, and is left out anew.
             if before.contains(id) && !had.left_out.contains(id) {
-                out.beside.clone_from(&before);
+                out.beside.clone_from(&beside);
             }
         }
         for out in self.out.values_mut() {
-            out.beside.retain(|id| linked.contains(id));
+            out.beside.retain(|id, _| linked.contains(id));
+            for (id, paid_all_along) in &mut out.beside {
+                *paid_all_along &= has.pays_now(*id);
+            }
         }
         if one.kind == TAKES_THE_NAME_OFF {
             let by_name = has.of(now).filter(|link| link.made_by == LinkMadeBy::Name);
@@ -164,32 +175,79 @@ impl Kept {
             || is_closed_by_a_word(bill)
     }
 
+    /// Any turn after which a payment counts again: coffer's link of it stays, unless `may_let_go` says
+    /// that it may go, it has no name to rest on, or its bill has no day any more and it pays another.
+    fn holds_what_counts_again(
+        &self,
+        (bill, now): (BillId, BillId),
+        is: &State,
+        (had, has): (&Payments, &Payments),
+    ) {
+        let fallen = self.without_a_name(bill, is, (had, has));
+        let back = had.of(bill).filter(|link| {
+            let id = link.transaction;
+            is_coffers(link) && had.left_out.contains(&id) && has.pays_now(id)
+        });
+        for link in back {
+            let id = link.transaction;
+            let mut stays = has.of(now).map(|one| one.transaction);
+            let mut links = has.links.iter();
+            let pays_another = !is.days.contains(&now.on)
+                && links.any(|one| one.transaction == id && one.bill != now);
+            let moved = BillPaymentRecord { bill: now, ..*link };
+            assert!(
+                stays.any(|one| one == id)
+                    || fallen.contains(&id)
+                    || pays_another
+                    || self.may_let_go(&moved, is, (had, has)),
+                "a payment that counts again lost its bill"
+            );
+        }
+    }
+
     /// Whether coffer's own `link`, whose payment counts again since this turn, may go (§7): others paid
-    /// the bill meanwhile, or nothing ever closed it, so that it is judged by what is planned now.
+    /// the bill meanwhile, or nothing ever closed it and the link doesn't fit what is planned now.
     ///
     /// Others paid it if they come to all it costs. One that is closed for less is so by any payment:
     /// there one that was linked since has to close it, and none that paid it all along.
-    fn may_let_go(&self, link: &BillPaymentRecord, now: Option<&Bill>, has: &Payments) -> bool {
+    fn may_let_go(
+        &self,
+        link: &BillPaymentRecord,
+        is: &State,
+        (had, has): (&Payments, &Payments),
+    ) -> bool {
         let id = link.transaction;
         let Some(Out { beside, .. }) = self.out.get(&id) else {
             return false;
         };
-        if !is_coffers(link) || has.left_out.contains(&id) {
+        if !is_coffers(link) || !has.pays_now(id) {
             return false;
         }
-        if !self.was_closed {
+        let costs = if self.was_closed {
+            &self.costs
+        } else {
+            &is.planned[&link.bill.on.first_of_month()]
+        };
+        let fits = costs.currency == "USD"
+            && !had.is_nameless(link)
+            && match link.made_by {
+                LinkMadeBy::Name => link.amount_minor * 100 <= costs.minor * MOST_PERCENT,
+                _ => link.amount_minor == costs.minor,
+            };
+        if !self.was_closed && !fits {
             return true;
         }
+        let now = is.bills.get(&link.bill.on);
         let closes_for_less = now.is_some_and(|bill| {
             bill.shown["approximate"] == true || bill.shown["answer"]["said"] == "paid_in_full"
         });
         let paid = has.paid_of(link.bill);
-        let counted = |id: &TransactionId| *id != link.transaction && !has.left_out.contains(id);
+        let counted = |id: &TransactionId| *id != link.transaction && has.pays_now(*id);
         let come_to = |is_one: &dyn Fn(&TransactionId) -> bool| -> i64 {
             let paid = paid.iter().filter(|(id, _)| counted(id) && is_one(id));
             paid.map(|(_, minor)| minor).sum()
         };
-        let covers = |sum: i64| self.costs.currency == "USD" && sum >= self.costs.minor;
+        let covers = |sum: i64| costs.currency == "USD" && sum >= costs.minor;
         let close = |is_one: &dyn Fn(&TransactionId) -> bool| {
             let mut links = has.of(link.bill);
             let is_all = closes_for_less
@@ -199,7 +257,7 @@ impl Kept {
             covers(sum) || is_all && sum > 0
         };
         covers(come_to(&|_| true))
-            || close(&|id| !beside.contains(id)) && !close(&|id| beside.contains(id))
+            || close(&|id| !beside.contains_key(id)) && !close(&|id| beside.get(id) == Some(&true))
     }
 
     /// What banks took off the payments that pay it still.
@@ -362,6 +420,9 @@ impl Corrected {
             let now = BillId { item, on };
             let (paid, pays) = (had.paid_of(bill), has.paid_of(now));
             let stood = kept.stands(&paid);
+            if !one.is_a_banks() {
+                kept.holds_what_counts_again((bill, now), is, (had, has));
+            }
             if one.is_a_banks() {
                 kept.holds_beside_a_bank(bill, (was, is), (had, has));
             } else if one.kind == MERGES {
@@ -529,11 +590,11 @@ impl Kept {
         if !is.is_paused && self.is_judged_for_too_little(bill, (was, is), (had, has), &pays) {
             return;
         }
-        let now = is.bills.get(&bill.on);
         let fallen = self.without_a_name(bill, is, (had, has));
         for link in follow.of(bill) {
             let may_go = fallen.contains(&link.transaction)
-                || had.left_out.contains(&link.transaction) && self.may_let_go(link, now, has);
+                || had.left_out.contains(&link.transaction)
+                    && self.may_let_go(link, is, (had, has));
             // One whose bill has no day any more is free to pay another bill that the turn opened (§7).
             let mut links = has.links.iter();
             let pays_another = !is.days.contains(&bill.on)

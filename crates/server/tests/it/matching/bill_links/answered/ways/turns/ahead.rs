@@ -150,6 +150,22 @@ async fn a_payment_of_a_bill_never_paid_whole_lets_go_once_another_paid_it() {
     play(false, false, &turns).await;
 }
 
+/// 500 and 300 paid 800 of the rent of 1,000, which is open. The bank dates the 500 later and back, or
+/// Alice leaves the account out and counts it again, and nothing else changes: both pay it as before.
+#[tokio::test]
+async fn a_payment_of_an_open_bill_comes_back_to_it() {
+    for (goes, comes) in [
+        (bank::DATES_LATER, bank::DATES_BACK),
+        (LEAVES_THE_ACCOUNT_OUT, COUNTS_THE_ACCOUNT),
+    ] {
+        for is_weekly in [false, true] {
+            let turns = [(goes, 0, 0, false), (comes, 0, 0, false)];
+            let home = play(is_weekly, false, &turns).await;
+            assert_eq!(home.of_november().await, json!(["open", 1_000, 800, 200]));
+        }
+    }
+}
+
 /// 500 and 300 paid all of a rent of 800. The bank dates the 500 later, Alice takes the name off, plans
 /// a cent and gives the name again, and the 500 are dated back. The bank makes them 2 less, 1,200 are
 /// planned, and an agent and Alice say what they paid.
