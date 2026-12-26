@@ -165,7 +165,11 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
         blockers,
         cautions,
         earlier: Vec::new(),
-        awaiting_balance: Vec::new(),
+        awaiting_balance: if current {
+            super::not_shown::kept_for_bills(&reduction.items(forecast))?
+        } else {
+            Vec::new()
+        },
     })
 }
 

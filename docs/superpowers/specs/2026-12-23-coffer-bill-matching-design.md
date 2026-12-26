@@ -548,8 +548,16 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   came back: the month got 100 back, the 300 are no budget's, and 200 are spent.
 - **A what-if counts from the first day of the month it is asked in.** Earlier months keep their dates, as a change of plan never changes what was.
   In that month each date is owed, those that are over too: lessons were a budget and become a bill of 1,000 due on the 10th, and on the 15th the 1,000 are held.
-- **Another `as_of`** counts the payments posted and shown by the balance on that day, the bills due by it and their
-  60 days up to it, with today's answers.
+- **A bill that was paid is paid, everywhere, and free money never counts cash that has left.** A payment can be posted
+  after the last balance that the bank gave. Its bill then needs nothing, but the money is still in the cash that the balance
+  says, so what the bill took of it is kept until a newer balance shows it gone. Rent of 1,000 is paid on 31 October, and on 1 November the
+  balance is still that of the 30th: of its 3,000, 1,000 are kept and 2,000 are free, as they are once the balance says 2,000.
+  It is needed on the first day, in the bill's tier: in `unpaid` of the bill's line, where `awaiting_balance` says how much of it that
+  is, and in `awaiting_balance` beside the month's buckets, none of which has it. It is no date that is coming. Only what is linked is kept, also to
+  a date that is gone: the rest of the payment is in no budget's or goal's spending yet, so those still ask for it. It goes for the accounts
+  whose newer spending is said, and is worked out at each reading, never stored.
+- **Another `as_of`** counts the payments posted by that day, with what the balance of that day doesn't show of them kept, the bills
+  due by it and their 60 days up to it, with today's answers.
 - **Planned income** (R9d) borrows its look-back from the matching that goes. The constant moves to
   `income_arrived.rs`, unchanged.
 

@@ -23,6 +23,7 @@ use crate::plan::{MonthSpan, PlanTier};
 mod drawn;
 mod goals;
 mod lends;
+mod not_shown;
 mod openings;
 mod pools;
 mod undone;

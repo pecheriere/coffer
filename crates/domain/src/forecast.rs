@@ -27,6 +27,7 @@ mod item_input;
 mod lines;
 mod months;
 mod needs_a_look;
+mod not_shown;
 mod old_rule;
 mod openings;
 mod projection;

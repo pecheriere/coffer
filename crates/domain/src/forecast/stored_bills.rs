@@ -28,6 +28,7 @@ use jiff::Span;
 use jiff::civil::Date;
 
 use super::bill_matching::payments_read_from;
+use super::not_shown;
 use super::reduction::is_bill;
 use super::types::{BillsSource, ForecastError, ForecastInput, ItemInput, LineSource};
 use crate::bills::{
@@ -58,6 +59,10 @@ pub struct BesideStoredBills {
     /// Everything that is linked to goals and counts as spent of them by the forecast's `as_of`,
     /// however old. Without what bills took of it, it says what each goal spent.
     pub goal_payments: Vec<GoalPayment>,
+    /// The linked payments posted after the day of the balance that the forecast's cash has of their
+    /// account, on the accounts that its `newer_spending` counts. What bills took of them is kept
+    /// until a balance shows it gone. One left out makes free money too high, and nobody says so.
+    pub not_shown: BTreeSet<TransactionId>,
 }
 
 /// `input` with its bills, at its `as_of`, from what is `stored` of them on its `day`, today, and
@@ -154,18 +159,26 @@ fn read(
     if !goals::are_whole(&input.items, of_goals, payments) {
         return Err(ForecastError::IncompleteInput);
     }
-    let mut of_goals = goals::within(of_goals, payments);
+    let all = goals::with_not_shown(payments, &stored.payments, &beside.not_shown);
+    let taken_of_all = goals::within(of_goals, &all);
     let goals = OfGoals {
-        payments,
-        taken: &of_goals,
+        payments: &all,
+        taken: &taken_of_all,
     };
+    let mut of_goals = goals::within(of_goals, payments);
     let refunds = Refunds::read(&bills, &stored.links, input, &goals);
     of_goals.extend(refunds.kept_off_goals);
     let mut taken = taken(&bills, input);
     taken.extend(refunds.kept_off);
     taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
     let taken = TakenFromBudgets::of_payments(taken, of_goals);
-    Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
+    let not_shown = not_shown::taken_by_bills(&stored, &bills, &beside.not_shown);
+    let mut each = not_shown.iter();
+    if !each.all(|one| not_shown::has_home(&input.items, one)) {
+        return Err(ForecastError::IncompleteInput);
+    }
+    let bills = bills.for_a_forecast(taken, refunds.beside, read.through);
+    Ok(bills.beside_balances(not_shown))
 }
 
 /// Has `item`, of which no date can be read, owe since the earliest day that it may: 60 days before

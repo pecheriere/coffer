@@ -1,5 +1,7 @@
 //! What the answers will say of bills once they read each bill's payments and answers (bill
-//! matching design §8). Documented ahead, so that a client can be ready: nothing makes one yet.
+//! matching design §8). Documented ahead, so that a client can be ready. Of these only
+//! [`KeptForBills`] is made yet, and only from stored bills, which tests alone hand in until step 9
+//! of the design's plan.
 
 use jiff::civil::Date;
 use serde::Serialize;
