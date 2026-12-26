@@ -75,14 +75,24 @@ impl Store {
     /// Backend failures, or a row that no longer parses.
     pub async fn budget_openings(&self) -> Result<Vec<BudgetOpening>, StoreError> {
         let rows = sqlx::query(
-            "SELECT item_id, month, minor_units, currency FROM budget_openings \
+            "SELECT item_id, month, minor_units, currency, amount_minor, covered_minor, \
+             amount_minor IS NOT NULL AS is_worked_out FROM budget_openings \
              ORDER BY item_id, month",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(StoreError::from_sqlx)?;
         let read = rows.iter().map(|row| {
+            let worked_out = if int(row, "is_worked_out")? == 1 {
+                Some(coffer_domain::forecast::OpeningParts {
+                    amount_minor: int(row, "amount_minor")?,
+                    covered_minor: int(row, "covered_minor")?,
+                })
+            } else {
+                None
+            };
             Ok(BudgetOpening {
+                worked_out,
                 item: parsed(row, "item_id")?,
                 month: parsed(row, "month")?,
                 left: Money {
@@ -179,13 +189,15 @@ impl StoreTx {
         opening: &BudgetOpening,
     ) -> Result<bool, StoreError> {
         let result = sqlx::query(
-            "INSERT INTO budget_openings (item_id, month, minor_units, currency) \
-             VALUES (?, ?, ?, ?) ON CONFLICT (item_id, month) DO NOTHING",
+            "INSERT INTO budget_openings (item_id, month, minor_units, currency, amount_minor, \
+             covered_minor) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (item_id, month) DO NOTHING",
         )
         .bind(opening.item.to_string())
         .bind(opening.month.to_string())
         .bind(opening.left.minor_units)
         .bind(opening.left.currency.as_str())
+        .bind(opening.worked_out.map(|parts| parts.amount_minor))
+        .bind(opening.worked_out.map(|parts| parts.covered_minor))
         .execute(&mut *self.tx)
         .await
         .map_err(StoreError::from_sqlx)?;

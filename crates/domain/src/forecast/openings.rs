@@ -6,6 +6,8 @@
 //! on, what its category spent and what covers moved count on top of it. What came before is in it,
 //! so none of that counts again.
 
+use jiff::civil::Date;
+
 use super::buckets::long_budgets_used;
 use super::covers::CoverMoves;
 use super::{
@@ -24,6 +26,19 @@ pub struct BudgetOpening {
     /// Its amount less what the earlier months of its period spent, after the covers made in them.
     /// Below 0 when it was over, and above the amount when more was refunded than spent.
     pub left: Money,
+    /// `None` for one stored before coffer kept that with it, which no released version did.
+    pub worked_out: Option<OpeningParts>,
+}
+
+/// What an opening was worked out from when it was written, in minor units of its currency. With what
+/// was left it says what the budget had spent, whatever its plan became since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpeningParts {
+    /// The budget's amount in the opening's month.
+    pub amount_minor: i64,
+    /// What the covers of the earlier months of its period gave it less what they took, below 0 when
+    /// it lent more.
+    pub covered_minor: i64,
 }
 
 /// The openings of the budgets in `input.month` whose period began in an earlier one: what each
@@ -62,12 +77,17 @@ pub fn budget_openings(input: &BucketsInput) -> Result<Vec<BudgetOpening>, Forec
         let found = items
             .find(|(item, _)| item.source == source && item.in_force.contains_month(*month))
             .ok_or(ForecastError::IncompleteInput)?;
-        let planned = i128::from(one.amount.minor_units) + found.1.into - found.1.out_of;
+        let covered = found.1.into - found.1.out_of;
+        let planned = i128::from(one.amount.minor_units) + covered;
         let left = planned - used.get(&one.item).copied().unwrap_or_default();
         Ok(BudgetOpening {
             item: one.item,
             month: *month,
             left: money(left, one.amount.currency)?,
+            worked_out: Some(OpeningParts {
+                amount_minor: one.amount.minor_units,
+                covered_minor: money(covered, one.amount.currency)?.minor_units,
+            }),
         })
     });
     openings.collect()
@@ -93,21 +113,39 @@ pub(super) fn opening_of<'a>(
     openings.max_by_key(|opening| opening.month)
 }
 
+/// The first day whose purchases count for `one` when it is read in `month`: its
+/// [opening](opening_of)'s, or that of its period without one.
+pub(super) fn counts_from(input: &ForecastInput, one: &LongBudget, month: CalendarMonth) -> Date {
+    let opening = opening_of(input, one, month);
+    opening.map_or(one.period.from, |opening| opening.month.first_day())
+}
+
 impl BudgetOpening {
-    /// How much of the budget `one` was gone when the month began, spent or lent, below 0 when it had
-    /// more than its amount. `items` hold the plan of that month.
+    /// What covers had moved to the budget when the month began, below 0 when it had lent more: 0
+    /// for an opening that doesn't say, for which [`Self::used`] holds it.
+    pub(super) fn covered(&self) -> i128 {
+        self.worked_out
+            .map_or(0, |parts| parts.covered_minor.into())
+    }
+
+    /// How much of the budget `one` was spent when the month began, below 0 when more had come back.
     ///
-    /// The opening doesn't say which amount it was worked out from, and the amount may have changed
-    /// within its month. It is then taken for the largest of those the budget held in it, so that
-    /// what is left is never too much.
+    /// An opening that doesn't say what it was worked out from has what the budget lent in this too.
+    /// Its amount may have changed within its month, so it is taken for the largest of those that
+    /// `items`, the plan of that month, hold: what is left is then never too much.
     ///
     /// # Errors
-    /// [`ForecastError::IncompleteInput`] when `items` don't hold the budget in the opening's month.
+    /// [`ForecastError::IncompleteInput`] when the opening doesn't say and `items` don't hold the
+    /// budget in its month.
     pub(super) fn used(
         &self,
         one: &LongBudget,
         items: &[ItemInput],
     ) -> Result<i128, ForecastError> {
+        if let Some(parts) = self.worked_out {
+            let planned = i128::from(parts.amount_minor) + self.covered();
+            return Ok(planned - i128::from(self.left.minor_units));
+        }
         let source = LineSource::PlannedItem { id: self.item };
         let mut of_item = items.iter().filter(|item| item.source == source);
         let then = of_item

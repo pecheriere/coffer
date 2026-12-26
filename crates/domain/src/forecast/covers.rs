@@ -326,7 +326,7 @@ impl CoverMoves {
     ) -> Result<Self, ForecastError> {
         let mut moves = vec![Moves::default(); input.items.len() + kept.len()];
         let mut cautions = Vec::new();
-        if input.covers.is_empty() {
+        if input.covers.is_empty() && input.openings.is_empty() {
             enter_lent(all_items(input, kept), month, by_item, &mut moves);
             return Ok(Self {
                 month,
@@ -339,11 +339,28 @@ impl CoverMoves {
         }
         let long = long_budgets(&input.items, month)?;
         let mut parties = parties(all_items(input, kept), month, &long, by_item)?;
-        // What covers did before a budget's opening is in the opening.
+        // What covers moved before a budget's opening is in the opening.
         for one in &long {
             if let Some(opening) = opening_of(input, one, month)
                 && let Some(party) = parties.get_mut(&(one.item, one.amount.currency))
+                && let Some(moves) = moves.get_mut(party.index)
             {
+                // As with any finished month, a budget gives no more than it plans now.
+                let covered = opening.covered().max(-party.room);
+                party.room += covered;
+                moves.into += covered.max(0);
+                moves.out_of += (-covered).max(0);
+                // The emergency fund's moved nothing, so the opening doesn't hold them.
+                let before = party.since..opening.month;
+                for cover in &input.covers {
+                    if cover.from == CoverSource::EmergencyFund
+                        && (cover.to, cover.amount.currency) == (one.item, one.amount.currency)
+                        && before.contains(&cover.month)
+                    {
+                        moves.from_fund += i128::from(cover.amount.minor_units).max(0);
+                        moves.covers.push(cover.id);
+                    }
+                }
                 party.since = opening.month;
             }
         }

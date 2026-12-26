@@ -12,11 +12,11 @@ use super::super::NOV_1;
 use super::{Said, World, each, id, month_of};
 use crate::bills::{BillRefusal, Weight};
 use crate::forecast::{
-    BillsSource, BucketsInput, BudgetOpening, ForecastInput, ItemInput, LongBudget, MonthsInput,
-    RefundsUndo, budget_openings, long_budgets, record_months,
+    BillsSource, BucketsInput, BudgetOpening, ForecastInput, ItemInput, LineSource, LongBudget,
+    MonthsInput, RefundsUndo, budget_openings, long_budgets, record_months,
 };
 use crate::ids::CategoryId;
-use crate::plan::CalendarMonth;
+use crate::plan::{CalendarMonth, MonthSpan};
 
 /// The first day anything is drawn on.
 const AUG_1: Date = date(2026, 8, 1);
@@ -25,8 +25,34 @@ fn day(after: i32) -> Date {
     AUG_1.checked_add(after.days()).unwrap()
 }
 
-/// What the old rule left when November began, from what `all` holds of the months before.
-fn opened(all: &ForecastInput) -> Vec<BudgetOpening> {
+/// `item` with `now` a period from November on, changed within that month.
+fn changed_in_november(item: ItemInput, now: i64) -> Vec<ItemInput> {
+    if item.amount == usd(now) {
+        return vec![item];
+    }
+    let november = Some(month_of(NOV_1));
+    let since = ItemInput {
+        amount: usd(now),
+        also_matches: BTreeMap::from([(month_of(NOV_1), vec![item.amount, usd(now)])]),
+        in_force: MonthSpan {
+            from: november,
+            until: None,
+        },
+        ..item.clone()
+    };
+    let before = ItemInput {
+        in_force: MonthSpan {
+            from: None,
+            until: november,
+        },
+        ..item
+    };
+    vec![before, since]
+}
+
+/// What the old rule left when November began, from what `all` holds of the months before. The plan
+/// is still `planned` then.
+fn opened(all: &ForecastInput, planned: &[ItemInput]) -> Vec<BudgetOpening> {
     let mut then = ForecastInput {
         bills: BillsSource::OldRule,
         today: NOV_1,
@@ -34,6 +60,9 @@ fn opened(all: &ForecastInput) -> Vec<BudgetOpening> {
         category_spent: Vec::new(),
         ..all.clone()
     };
+    let is_planned = |source: LineSource| planned.iter().any(|item| item.source == source);
+    then.items.retain(|item| !is_planned(item.source));
+    then.items.extend(planned.iter().cloned());
     then.spent_transactions.retain(|row| row.posted_on < NOV_1);
     then.covers.retain(|cover| cover.on < NOV_1);
     let november = month_of(NOV_1);
@@ -80,15 +109,25 @@ fn past_monthly(
     by_month
 }
 
+/// What each budget planned, spent, has left and is over by.
+fn figures(said: &Said) -> Vec<[i64; 4]> {
+    let buckets = said.buckets.buckets.iter();
+    let figures = buckets.map(|one| [one.planned, one.spent, one.left, one.over]);
+    figures
+        .map(|four| four.map(|money| money.minor_units))
+        .collect()
+}
+
 proptest! {
-    /// Each longer budget has its opening, with what covers moved since, less what its category
-    /// spent since beside its bills and its monthly budget. One without an opening has its amount,
-    /// and all that since its first day. Two of one category have that together. Without bills and
-    /// covers nothing differs from what the old rule says of all the months at once.
+    /// Each longer budget has its opening, with what its amount changed by since and what covers moved
+    /// since, less what its category spent since beside its bills and its monthly budget. One without
+    /// an opening has its amount, and all that since its first day. Two of one category have that
+    /// together. Without bills nothing differs from what the old rule says of all the months at once.
     #[test]
     fn a_budget_has_its_opening_less_what_came_since(
         today in 92_i32..180,
-        budgets in collection::vec((0_usize..2, 1_i64..12, 0_usize..4, 0_i32..5), 1..4),
+        budgets in collection::vec(
+            (0_usize..2, 1_i64..12, 0_usize..4, 0_i32..5, -4_i64..5), 1..4),
         plants in 0_i64..3,
         // What comes back is too little to undo a bill's payment, which would keep it off budgets.
         purchases in collection::vec((0_i32..180, 0_usize..2, -70_i64..500), 0..14),
@@ -97,18 +136,27 @@ proptest! {
     ) {
         let today = day(today);
         let categories = [CategoryId::new(), CategoryId::new()];
+        let mut planned: Vec<ItemInput> = Vec::new();
         let mut items: Vec<ItemInput> = Vec::new();
-        for (category, hundreds, every, begun) in budgets {
+        for (category, hundreds, every, begun, change) in budgets {
             let months = [2, 3, 6, 12][every];
             let first = AUG_1.checked_add(begun.months()).unwrap();
-            items.push(each("Long", hundreds * 100, months, first, categories[category]));
+            let item = each("Long", hundreds * 100, months, first, categories[category]);
+            planned.push(item.clone());
+            items.extend(changed_in_november(item, (hundreds + change).max(1) * 100));
         }
+        let is_changed = items.len() > planned.len();
+        let shares_a_category = categories.iter().any(|category| {
+            planned.iter().filter(|item| item.category == Some(*category)).count() > 1
+        });
         let monthly_minor = plants * 80;
+        let mut others = vec![super::fun()];
         if plants > 0 {
             let first = date(2026, 1, 1);
-            items.push(budget(monthly("Plants", usd(monthly_minor), first, categories[0])));
+            others.push(budget(monthly("Plants", usd(monthly_minor), first, categories[0])));
         }
-        items.push(super::fun());
+        planned.extend(others.iter().cloned());
+        items.extend(others);
 
         let mut world = World::on(today, &items.iter().collect::<Vec<_>>());
         let mut unlinked: [Vec<(Date, i64)>; 2] = [Vec::new(), Vec::new()];
@@ -136,7 +184,7 @@ proptest! {
             }
         }
         for (on, from, to, amount) in covers {
-            let (from, to) = (items.get(from), items.get(to));
+            let (from, to) = (planned.get(from), planned.get(to));
             if let (Some(from), Some(to), true) = (from, to, day(on) <= today)
                 && id(from) != id(to)
             {
@@ -145,7 +193,7 @@ proptest! {
         }
         // A cover is made after those of the months before it.
         world.covers.sort_by_key(|cover| cover.on);
-        world.openings = opened(&world.input());
+        world.openings = opened(&world.input(), &planned);
 
         let input = world.input();
         let has_covers = !input.covers.is_empty();
@@ -188,14 +236,18 @@ proptest! {
                 });
                 let start = opening.map_or(month_of(one.period.from), |opening| opening.month);
                 starts.insert(start);
-                let amount = opening.map_or(one.amount, |opening| opening.left);
                 let bucket = said.buckets.buckets.iter().find(|row| row.item == one.item);
                 let bucket = bucket.unwrap();
                 let since = |cover: &&crate::forecast::CoverInput| cover.month >= start;
                 let counted: BTreeSet<_> = input.covers.iter().filter(since).map(|c| c.id).collect();
                 prop_assert!(bucket.covers.iter().all(|id| counted.contains(id)), "an older cover");
-                expected += amount.minor_units;
+                expected += one.amount.minor_units;
                 expected += bucket.covered_in.minor_units - bucket.covered_out.minor_units;
+                if let Some(opening) = opening {
+                    // The bucket says what covers moved before with what they moved since.
+                    let parts = opening.worked_out.unwrap();
+                    expected += opening.left.minor_units - parts.amount_minor - parts.covered_minor;
+                }
                 left_less_over += bucket.left.minor_units - bucket.over.minor_units;
                 is_floored |= bucket.spent.minor_units == 0;
             }
@@ -217,16 +269,22 @@ proptest! {
             let of_month = of_category.iter().filter(|(on, _)| month_of(*on) == month_of(today));
             of_month.map(|(_, amount)| amount).sum::<i64>()
         });
-        // It shares the older months anew once a period is over, and then may give a purchase of
-        // October to another budget than it did in November.
+        // It shares the older months anew once a period is over or an amount changed, and then may
+        // give a purchase of October to another budget than it did in November.
         let in_november = long_budgets(&input.items, month_of(NOV_1)).unwrap();
         let none_ended = in_november.iter().all(|one| today < one.period.until_exclusive);
-        if !has_bills && !has_covers && none_ended && running.all(|net| net >= 0) {
+        let is_shared_anew = is_changed && shares_a_category;
+        if !has_bills && none_ended && !is_shared_anew && running.all(|net| net >= 0) {
             let by_the_old_rule = Said::by(ForecastInput {
                 bills: BillsSource::OldRule,
                 ..input
             });
-            prop_assert!(by_the_old_rule.buckets == said.buckets, "the old rule differs");
+            if !has_covers {
+                prop_assert!(by_the_old_rule.buckets == said.buckets, "the old rule differs");
+            } else if !is_changed {
+                // It says each cover of the months before, and an opening what they came to.
+                prop_assert_eq!(figures(&by_the_old_rule), figures(&said), "with covers");
+            }
         }
     }
 }

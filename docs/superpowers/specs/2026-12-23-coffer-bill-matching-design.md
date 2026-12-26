@@ -763,14 +763,19 @@ part of `months.rs`, about 1,000 lines. An estimate of what is added, without te
   **A missing row** means that nothing was carried: the budget starts that month with its whole amount. A budget whose period began before
   that month and that has no row, because it was made or made a budget after the job, is worked out by the new rule from the first day of its period.
   **How a row is read.** A period begun before the row's month goes on from the row. From that month on it counts what its category spent
-  beside the stored bills, and the covers of that month and later ones. No older purchase, bill or cover is read for it. A garden of 1,000 a
-  quarter spent 200 and lent 100 in October: the row says 700, and with 50 spent in November 650 are left. Its bucket shows the 100 with
-  what was spent: 350 of 1,000. Budgets of one category share each later month from what each had used by then, and one without a row takes
+  beside the stored bills, and the covers of that month and later ones. No older purchase, bill or cover is read for it, but for what the
+  emergency fund covered: that moved no money, so the row doesn't hold it, and it still says which overspend is covered. No older possible
+  duplicate is said either, as no answer to it changes the budget.
+  **What a row says.** Beside what was left it holds what that was worked out from (migration 0073): the budget's amount in that month as
+  the row was written, and what covers had moved to it by then, below 0 when it had lent more. Spent before is the amount and the covers
+  less what was left. A garden of 1,000 a quarter spent 200 and lent 100 in October: the row says 700 left, 1,000 and -100. With 50 spent
+  in November its bucket shows 250 of 900, and 650 left. A cover that gave it 100 while it spent nothing leaves 1,100 of 1,100. 100 that
+  came back while it spent nothing leave 1,000, and the next 100 spent leave 1,000 still. Budgets of one category share each later month from what each had used by then, and one without a row takes
   no older purchase off another's. A period that begins in the row's month or later reads no row, nor does any month before it.
-  A change of plan since counts on top: at 1,200 from December the garden has 200 more. A row in another currency than the budget has now isn't read.
-  The row doesn't say which amount it was worked out from. If the amount changed within the row's own month, the largest of that month
-  counts: raised to 1,200 in November, the garden shows 700 and not 900 until its period ends, which is too little and never too much.
-  A row above the amount shows no more than the amount, and the next purchases come out of the rest first.
+  A change of plan since counts on top, in the row's own month too: 300 of 1,000 spent, then raised to 1,200, leaves 900. A budget lowered
+  below what it had lent has nothing left and isn't over by the rest. A row in another currency than the budget has now isn't read.
+  A database of development may have rows from before migration 0073, which don't say what they were worked out from. Such a row is read
+  with the largest amount the budget had in its month, so that what is left is never too much, and what it lent shows as spent.
 - The first matching goes through the items in a job of short transactions, one for each item, like the net worth rebuild. Until it
   reaches an item, that item reads as one whose matching failed: open, held and said. It reads the payments from 7 days before the
   item's `owed_from` on, however long ago that is, and no older one: that is the first payment that can pay a bill that is owed, and older bills are history.

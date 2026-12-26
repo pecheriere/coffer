@@ -188,6 +188,10 @@ fn a_quarters_opening_is_what_the_old_rule_left() {
         item: id(&garden),
         month: month_of(AS_OF),
         left: usd(700),
+        worked_out: Some(crate::forecast::OpeningParts {
+            amount_minor: 1_000,
+            covered_minor: -100,
+        }),
     };
     assert_eq!(openings(&input), [opening]);
     assert_eq!(openings(&open), [opening]);

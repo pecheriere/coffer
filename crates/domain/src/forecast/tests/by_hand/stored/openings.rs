@@ -10,8 +10,8 @@ use super::super::{AS_OF, id, monthly, one_off, usd};
 use super::{NOV_1, NOV_9, NOV_10, NOV_12, Stored};
 use crate::forecast::{
     Bucket, Buckets, BucketsInput, BudgetOpening, Caution, CoverInput, ForecastInput, FreeMoney,
-    ItemInput, LookEntry, MonthsInput, MonthsRecord, NeedsALook, NeedsALookInput, RefundsUndo,
-    compute_buckets, compute_forecast, compute_free_money, long_budgets, needs_a_look,
+    ItemInput, LookEntry, MonthsInput, MonthsRecord, NeedsALook, NeedsALookInput, OpeningParts,
+    RefundsUndo, compute_buckets, compute_forecast, compute_free_money, long_budgets, needs_a_look,
     record_months,
 };
 use crate::ids::{CategoryId, CoverId, PlannedItemId};
@@ -20,6 +20,7 @@ use crate::plan::{
 };
 
 mod drawn;
+mod exact;
 
 const OCT_1: Date = date(2026, 10, 1);
 const OCT_12: Date = date(2026, 10, 12);
@@ -146,6 +147,16 @@ impl World {
             item: id(item),
             month: month_of(NOV_1),
             left: usd(left),
+            worked_out: None,
+        });
+    }
+
+    /// As coffer writes it: `left` of `amount`, once covers had moved `covered` to it.
+    fn open_from(&mut self, item: &ItemInput, [amount, covered, left]: [i64; 3]) {
+        self.open(item, left);
+        self.openings.last_mut().unwrap().worked_out = Some(OpeningParts {
+            amount_minor: amount,
+            covered_minor: covered,
         });
     }
 
@@ -308,14 +319,15 @@ fn a_period_begun_since_reads_no_opening() {
     assert_eq!(world.said().figures(&garden), [1_000, 20, 980, 0]);
 }
 
-/// November spent 100, December 50 and January 30 of the 500 that the year had left.
+/// November spent 100, December 50 and January 30 of the 500 that the year had left. What is stored of
+/// April is another amount than the 700 gone by then, and isn't read.
 #[test]
 fn a_year_goes_on_over_new_year() {
     let category = CategoryId::new();
     let trees = each("Trees", 1_200, 12, date(2026, 3, 1), category);
     let mut world = World::on(JAN_15, &[&trees]);
     world.open(&trees, 500);
-    world.stored.spend(date(2026, 4, 2), usd(700), category);
+    world.stored.spend(date(2026, 4, 2), usd(450), category);
     world.stored.spend(NOV_12, usd(100), category);
     world.stored.spend(DEC_15, usd(50), category);
     world.stored.spend(date(2027, 1, 5), usd(30), category);
