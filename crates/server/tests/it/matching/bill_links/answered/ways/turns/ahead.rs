@@ -26,11 +26,18 @@ impl Move {
 }
 
 impl Household {
-    /// coffer's own links to payments of a day to come.
+    /// coffer's own links to payments of a day to come. One that somebody refused for the item waits
+    /// for no day: while the rent is paused it is there still, and goes as that is taken up.
     pub(super) async fn links_ahead(&self) -> BTreeSet<Link> {
         let today = self.today().await;
-        let links = self.rent.stored().await.payments.into_iter();
-        let links = links.filter(|one| !matches!(one.made_by, LinkMadeBy::Person(_)));
+        let stored = self.rent.stored().await;
+        let refused = stored.refusals.iter();
+        let refused: BTreeSet<_> = refused.map(|one| (one.transaction, one.item)).collect();
+        let links = stored.payments.into_iter();
+        let links = links.filter(|one| {
+            !matches!(one.made_by, LinkMadeBy::Person(_))
+                && !refused.contains(&(one.transaction, one.bill.item))
+        });
         let mut ahead = BTreeSet::new();
         for link in links {
             let store = &self.rent.world.server.store;
@@ -334,6 +341,26 @@ async fn a_payment_without_a_name_goes_once_its_paused_bill_is_taken_up() {
         ((RESUMES, false), json!(["open", 1_200, 0, 1_200])),
     ];
     leaves_of_november(false, &turns).await;
+}
+
+/// 500 and 300 paid 800 of the rent of 1,000. The bank dates the 300 later, Alice pauses the rent, and
+/// an agent says that the 300 didn't pay it. A paused rent is left as it is, so their link goes once she
+/// takes it up, before their day comes: somebody's word waits for no day.
+#[tokio::test]
+async fn a_payment_refused_while_its_bill_is_paused_goes_before_its_day() {
+    let turns = [
+        (bank::DATES_LATER, 1, 0, false),
+        (PAUSES, 0, 0, false),
+        (ALLOWS_ALL_OF_IT, 1, 0, true),
+        (RESUMES, 0, 0, false),
+    ];
+    for is_weekly in [false, true] {
+        let home = play(is_weekly, false, &turns).await;
+        assert_eq!(home.of_november().await, json!(["open", 1_000, 500, 500]));
+        let paid: Vec<_> = home.rent.links().await;
+        let paid: Vec<_> = paid.iter().map(|(_, minor, _)| *minor).collect();
+        assert_eq!(paid, [500]);
+    }
 }
 
 /// The rent of a cent is paid by the 300 alone while the 500 are of a day to come, and is paused as

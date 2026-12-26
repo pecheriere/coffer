@@ -462,7 +462,8 @@ again: not a new amount, category, schedule, pause, mark or end, nor a confirmed
 
 **What is only said for a time ends nothing.** That a payment may be a duplicate, is a transfer, or is on an account left out
 keeps its link from counting while it stands. Whether a bill was paid, and at what amount, is read as if that weren't said, and a
-link that is to be judged again waits until its payment counts again. Only somebody's refusal takes it off at once.
+link that is to be judged again waits until its payment counts again. Only somebody's refusal takes it off at once, or
+as its item is taken up if that is paused: until then the link is there and counts for nothing.
 
 **A payment that counts again pays its bill only if no others closed it meanwhile.** If they did, coffer's own link of it goes and it is
 spending, matched like any other. A link that a person or an agent made never goes by itself.
