@@ -525,7 +525,7 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
 - **A what-if** uses the stored links and answers. An item that exists only in the what-if has none, and owes from
   today. One that changes an item answers as if the change had been made: a bill that is paid, or that somebody spoke of,
   costs what it did, and an open one what the what-if plans, less what was paid. Of 1,000 with 300 paid, 1,200 leaves 900. Days that
-  move take their bills along by their order in the month (§7).
+  move take their bills along by their order in the month (§7), with what covers took of them.
 - **A refund** is of the newest charge of its category that it is 25 to 110 % of, on its day or before. If bills took that charge and none of them
   is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
   of a budget of 500 there are 300 left. The rent stays paid, and the refund is said. While a bill of the charge is open, the
@@ -545,6 +545,14 @@ more than the date still holds. That is chosen when it is made, and the upgrade 
   paying the bill afterwards takes nothing more back. The freed part goes back, so the bucket it had covered is over again by that
   much, and the answer lists it. Example: the cleaner's 80 on 28 October lent 30 to groceries, and the cleaner ended on
   the 20th. The 80 are no longer owed, 30 of them pay for the groceries, and 50 are newly free.
+- *Each date holds what is left of it, less what it lent, and never below 0. Only then are the dates added up.* The
+  cleaner costs 80 a week, and the later of two open weeks lent 30 to groceries: 80 and 50 are held, 130 in all. Once
+  the later week is paid or skipped, 80 are held for the earlier one. Taking the 30 off the item's sum would hold 50 for
+  a week that still costs 80.
+- *A late date that lent all it had left* needs nothing, so no caution names it as unpaid.
+- *`Bills` is given only what moves.* A cover whose target is gone or may no longer borrow from the bill lends nothing,
+  and the bill holds its money again. Whoever builds `Bills` leaves such a lend out, so that `/bills` and the forecast
+  hold the same (I4). The forecast checks it too.
 
 **One caution.** `bill_unpaid` is one for each item: the number of open dates, the first of them, the amount, how
 much of it is held, how much no longer is, and `may_be_paid_by`. For example "Cleaner: 10 dates since 3 October, 600.

@@ -16,8 +16,9 @@
 //! - **What bills take off budgets** is no more than what the forecast counts as spent: a payment on
 //!   an account that it leaves out never was in a budget's month.
 //!
-//! Nothing here lends: what covers take of single dates isn't read, since the forecast's covers are
-//! an item's.
+//! - **What a cover took of a date** is that date's alone, and goes with it where a what-if moves it.
+//!   A lend that moves no money, as its target is gone, has to be left out by the caller: the
+//!   forecast takes such a one back, and the list of bills doesn't.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,8 +48,8 @@ mod refunds;
 ///
 /// # Errors
 /// [`ForecastError::IncompleteInput`] when nothing is stored of one of the plan's bills, or when
-/// `input` lacks what an item was in the month of a bill that money is held for: its readers
-/// would leave that money out.
+/// `input` lacks what an item was in the month of a bill that money is held for, be it all lent:
+/// its readers would leave that money out.
 pub fn stored_bills(
     mut stored: BillsInput,
     paid_before: &BTreeSet<BillId>,
@@ -83,13 +84,14 @@ pub fn stored_bills(
     stored.links.retain_mut(|link| read.follow(&mut link.bill));
     let answers = &mut stored.answers;
     answers.retain_mut(|answer| read.follow(&mut answer.bill));
+    stored.lent.retain_mut(|one| read.follow(&mut one.bill));
     stored.day = input.as_of;
-    stored.lent.clear();
     let bills = Bills::new(&stored);
 
     let is_lost = |bill: &Bill| {
         let mut spans = plan.get(&bill.id.item).into_iter().flatten();
-        bill.held_minor > 0 && !spans.any(|item| item.in_force.contains(bill.id.on))
+        let is_needed = bill.is_held && bill.left_minor > 0;
+        is_needed && !spans.any(|item| item.in_force.contains(bill.id.on))
     };
     if bills.iter().any(is_lost) {
         return Err(ForecastError::IncompleteInput);

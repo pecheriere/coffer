@@ -8,11 +8,11 @@ use jiff::civil::date;
 use proptest::prelude::Strategy;
 use proptest::{collection, option, prop_assert, proptest};
 
-use super::Home;
 use super::properties::{home, matched, other_category};
+use super::{Home, lent};
 use crate::bills::{
-    Bill, BillAnswer, BillId, BillLent, BillLink, BillRefusal, BillSaid, Bills, BillsInput,
-    LinkBasis, PaymentPart, Weight,
+    Bill, BillAnswer, BillId, BillLink, BillRefusal, BillSaid, Bills, BillsInput, LinkBasis,
+    PaymentPart, Weight,
 };
 use crate::ids::{CategoryId, TransactionId};
 
@@ -109,7 +109,7 @@ impl Need {
 
     fn lent(&self, bill: BillId) -> i64 {
         let of = self.input.lent.iter().filter(|one| one.bill == bill);
-        of.map(|one| one.amount_minor).sum()
+        of.map(|one| one.amount.minor_units).sum()
     }
 
     /// What of a payment is linked to nothing.
@@ -198,10 +198,8 @@ fn needs() -> impl Strategy<Value = Need> {
             // Never more than the date still holds.
             let amount_minor = bill.held_minor.min(most * 10);
             if amount_minor > 0 && need.lent(bill.id) == 0 {
-                need.input.lent.push(BillLent {
-                    bill: bill.id,
-                    amount_minor,
-                });
+                let lent = self::lent(&need.input, bill.id, amount_minor);
+                need.input.lent.push(lent);
                 if let Some(budget) = to_budget {
                     need.budgets[budget] += amount_minor;
                     need.to_budget.push((bill.id, budget));
@@ -404,10 +402,7 @@ fn a_part_payment_beside_another_in_question_can_raise_the_need() {
     let part = home.pay("SHOP", 70, on);
     home.pay("SHOP", 30, on);
     let bill = BillId { item: films, on };
-    home.input.lent.push(BillLent {
-        bill,
-        amount_minor: 60,
-    });
+    home.lend(bill, 60);
     assert_eq!(home.matches(), 0);
     let mut need = Need {
         input: home.input,

@@ -185,7 +185,7 @@ fn bill_of(item: PlannedItemId, input: &ItemInput, on: Date, state: BillState) -
             BillState::Skipped => Some(ClosedBy::SaidSkipped),
             BillState::ToCome | BillState::Open => None,
         },
-        lent_minor: 0,
+        lent: Vec::new(),
         amount: input.amount,
         category: input.category,
         is_approximate: false,

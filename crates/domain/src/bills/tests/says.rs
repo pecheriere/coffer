@@ -10,10 +10,10 @@ use proptest::{collection, prop_assert, prop_assert_eq, proptest};
 use super::Home;
 use super::properties::{day, home, matched};
 use crate::bills::{
-    BeforeHistory, BillId, BillLent, BillSaid, BillState, Bills, BillsInput, BudgetsOf, ClosedBy,
-    PaymentPart,
+    BeforeHistory, BillId, BillSaid, BillState, Bills, BillsInput, BudgetsOf, ClosedBy, PaymentPart,
 };
 use crate::ids::CategoryId;
+use crate::money::Currency;
 use crate::plan::{CalendarMonth, SettlementKind};
 
 const OCT: Date = date(2026, 10, 1);
@@ -93,17 +93,54 @@ fn a_bill_says_what_covers_took() {
         item: cleaner,
         on: NOV,
     };
-    home.input.lent = [30, 20]
-        .map(|amount_minor| BillLent { bill, amount_minor })
-        .to_vec();
+    home.lend(bill, 30);
+    home.lend(bill, 20);
     let read = |home: &Home| {
         let bill = home.get(cleaner, NOV);
-        (bill.left_minor, bill.held_minor, bill.lent_minor)
+        (bill.left_minor, bill.held_minor, bill.lent_minor())
     };
     assert_eq!(read(&home), (80, 30, 50));
-    assert_eq!(home.get(cleaner, OCT).lent_minor, 0);
+    assert_eq!(home.get(cleaner, OCT).lent_minor(), 0);
     home.say(cleaner, NOV, BillSaid::PaidAnotherWay);
     assert_eq!(read(&home), (0, 0, 50));
+}
+
+/// The cleaner's 80 lent 60 and then 20. Of the 50 it costs now the first cover has all, and the
+/// one made last goes without.
+#[test]
+fn the_cover_made_last_is_short_first() {
+    let mut home = Home::on(date(2026, 11, 10));
+    let cleaner = home.bill(80, &[NOV]);
+    let bill = BillId {
+        item: cleaner,
+        on: NOV,
+    };
+    home.lend(bill, 60);
+    home.lend(bill, 20);
+    let lent = |home: &Home| {
+        let lent = home.get(cleaner, NOV).lent;
+        let amounts = lent.iter().map(|one| one.amount_minor);
+        amounts.collect::<Vec<_>>()
+    };
+    home.input.lent.reverse();
+    assert_eq!(lent(&home), [60, 20]);
+    home.item(cleaner).dates[0].amount.minor_units = 50;
+    assert_eq!(lent(&home), [50]);
+}
+
+/// The cleaner's 80 dollars lent 30, and are 80 euros since. No 30 euros were lent.
+#[test]
+fn a_cover_takes_nothing_of_a_bill_in_another_currency() {
+    let mut home = Home::on(date(2026, 11, 10));
+    let cleaner = home.bill(80, &[NOV]);
+    let bill = BillId {
+        item: cleaner,
+        on: NOV,
+    };
+    home.lend(bill, 30);
+    home.item(cleaner).dates[0].amount.currency = Currency::parse("EUR").unwrap();
+    let bill = home.get(cleaner, NOV);
+    assert_eq!((bill.held_minor, bill.lent_minor()), (80, 0));
 }
 
 /// The cleaner's 80 lent all of it, and now costs 50, so 50 are lent and the budget they went to is
@@ -112,16 +149,14 @@ fn a_bill_says_what_covers_took() {
 fn a_cover_lends_no_more_than_its_date_costs_now() {
     let mut home = Home::on(date(2026, 11, 10));
     let cleaner = home.bill(80, &[NOV]);
-    home.input.lent.push(BillLent {
-        bill: BillId {
-            item: cleaner,
-            on: NOV,
-        },
-        amount_minor: 80,
-    });
+    let bill = BillId {
+        item: cleaner,
+        on: NOV,
+    };
+    home.lend(bill, 80);
     let read = |home: &Home| {
         let bill = home.get(cleaner, NOV);
-        (bill.left_minor, bill.held_minor, bill.lent_minor)
+        (bill.left_minor, bill.held_minor, bill.lent_minor())
     };
     assert_eq!(read(&home), (80, 0, 80));
     home.item(cleaner).dates[0].amount.minor_units = 50;
