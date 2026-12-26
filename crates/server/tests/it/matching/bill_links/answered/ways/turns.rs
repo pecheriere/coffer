@@ -349,16 +349,17 @@ impl Household {
         let item = tx.get_planned_item(id(&self.rent.item), month).await;
         let item = item.unwrap();
         let open = |bill: &&Value| ["open", "to_come"].contains(&bill["state"].as_str().unwrap());
-        // A payment that doesn't count for now, as its account is left out or its day hasn't come,
-        // ends nothing: the bill that it closed keeps the amount it was paid at (§7).
+        // A payment that doesn't count for now, as its account is left out, its day hasn't come or it
+        // may be a duplicate, ends nothing: the bill that it closed keeps what it was paid at (§7).
+        let for_now = [json!("payment_not_counted"), json!("may_be_duplicate")];
         let idle = &shown["plan_item"]["links_not_counted"]["shown"];
         let idle = idle.as_array().unwrap();
         let mut links = self.rent.stored().await.payments;
         links.retain(|link| link.bill.item == id(&self.rent.item));
         let is_closed_but_for_now = |bill: &&Value| {
-            let idle = idle.iter().filter(|link| {
-                link["due_on"] == bill["due_on"] && link["why"] == "payment_not_counted"
-            });
+            let idle = idle
+                .iter()
+                .filter(|link| link["due_on"] == bill["due_on"] && for_now.contains(&link["why"]));
             let idle: Vec<i64> = idle
                 .map(|one| one["minor_units"].as_i64().unwrap())
                 .collect();

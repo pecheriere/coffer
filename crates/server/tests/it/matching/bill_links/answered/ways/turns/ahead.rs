@@ -525,6 +525,67 @@ async fn a_word_on_each_of_two_possible_duplicates_has_neither_pay_again() {
     }
 }
 
+/// 500 and 300 paid a rent that costs about 1,000. The bank makes the 300 100, and 1,200 are planned.
+/// Then the 100 count for nothing for a time: they may be the 100 typed in on the 16th, or their account
+/// is left out. Alice says that the 500 didn't pay the rent. What is only said for a time ends nothing,
+/// so the 100 closed it still, and it is open at the 1,000 it was paid at (§7). Once they count again
+/// they are too little to close it (§5), and it costs the 1,200 planned now.
+#[tokio::test]
+async fn a_bill_closed_for_less_keeps_its_amount_while_what_closed_it_is_left_out() {
+    let (of_500, of_300, typed_in) = (0, 1, 2);
+    let (plans_1_200, didnt_pay) = (13, 1);
+    let less = (bank::CORRECTS, of_300, 3, false);
+    let begin = [
+        ((MARKS, 0, 0, false), json!(["paid", 1_000, 800, 0])),
+        (less, json!(["paid", 1_000, 700, 0])),
+        (less, json!(["paid", 1_000, 600, 0])),
+    ];
+    let is_open = json!(["open", 1_000, 0, 1_000]);
+    let as_a_duplicate = [
+        (
+            (bank::DATES_LATER, of_300, 0, false),
+            json!(["paid", 1_000, 500, 0]),
+        ),
+        (
+            (bank::DATES_BACK, of_300, 0, false),
+            json!(["paid", 1_000, 500, 0]),
+        ),
+        ((plans_1_200, 0, 0, true), json!(["paid", 1_000, 500, 0])),
+        ((didnt_pay, of_500, 0, false), is_open.clone()),
+    ];
+    let with_its_account = [
+        ((LEAVES_THE_ACCOUNT_OUT, 0, 0, false), is_open.clone()),
+        ((plans_1_200, 0, 0, true), is_open.clone()),
+        ((didnt_pay, of_500, 0, false), is_open),
+        (
+            (COUNTS_THE_ACCOUNT, 0, 0, false),
+            json!(["open", 1_200, 0, 1_200]),
+        ),
+    ];
+    for is_weekly in [false, true] {
+        for turns in [&as_a_duplicate, &with_its_account] {
+            let turns: Vec<_> = begin.iter().chain(turns).collect();
+            let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+            for (at, (_, stands)) in turns.iter().enumerate() {
+                let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+                assert_eq!(&home.of_november().await, stands, "after turn {at}");
+            }
+        }
+        let moves = begin.iter().chain(&as_a_duplicate).map(|(one, _)| *one);
+        let moves: Vec<_> = moves.collect();
+        let home = Box::pin(play(is_weekly, false, &moves)).await;
+        let (ledger, alice) = (
+            home.rent.world.server.app_state().ledger,
+            &home.rent.world.alice,
+        );
+        let (of_300, typed_in) = (home.payments[of_300], home.payments[typed_in]);
+        let apart = ledger.dismiss_duplicate(alice, of_300, &[typed_in]).await;
+        apart.unwrap();
+        let stands = home.of_november().await;
+        assert_eq!(stands, json!(["open", 1_200, 0, 1_200]), "told apart");
+    }
+}
+
 proptest! {
     #![proptest_config(config(seeds_of!("ahead/monthly")))]
 

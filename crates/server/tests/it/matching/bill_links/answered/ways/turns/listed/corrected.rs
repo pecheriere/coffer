@@ -179,16 +179,25 @@ impl Kept {
 
     /// Any turn after which a payment counts again: coffer's link of it stays, unless `may_let_go` says
     /// that it may go, it has no name to rest on, or its bill has no day any more and it pays another.
+    /// Nor does it stay if banks left too little of what pays the bill to close it: that waited too.
     fn holds_what_counts_again(
         &self,
         (bill, now): (BillId, BillId),
-        is: &State,
+        (was, is): States,
         (had, has): (&Payments, &Payments),
     ) {
         let fallen = self.without_a_name(bill, is, (had, has));
         let back = had
             .of(bill)
             .filter(|link| is_coffers(link) && had.is_left_out(link) && has.pays_now(link));
+        let back: Vec<_> = back.collect();
+        let paid = had.paid_of(bill);
+        if !back.is_empty()
+            && !is.is_paused
+            && self.is_judged_for_too_little(bill, (was, is), (had, has), &paid)
+        {
+            return;
+        }
         for link in back {
             let id = link.transaction;
             let mut stays = has.of(now).map(|one| one.transaction);
@@ -427,7 +436,7 @@ impl Corrected {
             let (paid, pays) = (had.paid_of(bill), has.paid_of(now));
             let stood = kept.stands(&paid);
             if !one.is_a_banks() {
-                kept.holds_what_counts_again((bill, now), is, (had, has));
+                kept.holds_what_counts_again((bill, now), (was, is), (had, has));
             }
             if one.is_a_banks() {
                 kept.holds_beside_a_bank(bill, (was, is), (had, has));
@@ -561,8 +570,9 @@ impl Kept {
         // Whoever reads the bill now knows that it wasn't paid at that amount: from here on it is open,
         // and costs what is planned, which `open_bills_cost_what_is_planned` asks.
         let is_known_open = stands == Paid::Maybe && !is_as_it_was;
-        // One that is open for anything else than a bank's correction was never paid at that amount.
-        if is_known_open || stands == Paid::Not && !is_closed(bill) {
+        // One that is open for anything else than a bank's correction was never paid at that amount,
+        // unless what closed it for less is only left out for now.
+        if is_known_open || stands == Paid::Not && !is_closed(bill) && !self.was_closed {
             self.off.clear();
         }
         self.costs = shown;
@@ -586,7 +596,7 @@ impl Kept {
         if let Some(before) = was.bills.get(&bill.on)
             && self.stands(&pays) == Paid::Not
         {
-            if !is_closed(before) {
+            if !is_closed(before) && !self.was_closed {
                 self.off.clear();
             } else if stood != Paid::Not {
                 // Its payments and somebody's word may both have closed it, and the word still does.
