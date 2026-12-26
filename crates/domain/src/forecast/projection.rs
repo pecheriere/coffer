@@ -248,12 +248,21 @@ fn add_goal<'a>(item: &'a ItemInput, draws: &[GoalDraw], days: &Days, line: &mut
 /// Adds a recurring or one-off outflow. Each date comes off on its own day, and what earlier ones
 /// still owe on the first. A budget comes off a month at a time, since when it is spent is
 /// unknown: what this month still needs on the first day, a later month's on that month's first.
+/// What paid a bill and is in no balance yet comes off on the first day too, named by that bill's.
 fn add_outflow<'a>(
     item: &'a ItemInput,
     adjustment: &ItemAdjustment,
     days: &Days,
     line: &mut Line<'a>,
 ) -> Result<(), ForecastError> {
+    for one in &adjustment.not_shown {
+        line.take_off(Claim {
+            at: 0,
+            on: one.bill.on,
+            amount: i128::from(one.amount.minor_units),
+            item,
+        });
+    }
     let position = |on: Date| days.dates.partition_point(|&day| day < on);
     if is_stored_budget(item) {
         let need = still_needed(item, adjustment, days.as_of, days.budgets_until)?;
