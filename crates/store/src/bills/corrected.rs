@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use coffer_domain::bills::{BillId, BillLink};
-use coffer_domain::ids::{PlannedItemId, SourceRecordId, TransactionId};
+use coffer_domain::ids::{PlannedItemId, ProviderAccountId, SourceRecordId, TransactionId};
 use jiff::civil::Date;
 
 use super::{Readable, bill};
@@ -47,7 +47,7 @@ impl StoreTx {
         amount_minor: i64,
         source: SourceRecordId,
     ) -> Result<(), StoreError> {
-        sqlx::query(
+        let noted = sqlx::query(
             "INSERT INTO bills_to_match \
              (transaction_id, was_minor, corrects_to_minor, corrected_source) \
              SELECT id, -amount_minor, ?2, ?3 FROM transactions \
@@ -64,6 +64,85 @@ impl StoreTx {
         .bind(amount_minor)
         .bind(source.to_string())
         .bind(-i64::MAX)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        if noted.rows_affected() == 0 {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE transaction_sources \
+             SET made_less_from_minor = max(coalesce(made_less_from_minor, 0), -t.amount_minor) \
+             FROM transactions AS t \
+             WHERE transaction_sources.id = ?1 AND t.id = ?2 AND t.amount_minor < ?3",
+        )
+        .bind(source.to_string())
+        .bind(payment.to_string())
+        .bind(amount_minor)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        Ok(())
+    }
+
+    /// The record that `payment` shows, if its bank made that less since it was of `from_minor` or
+    /// more. `None` where the payment is of less as it shows another record, or where nobody knows.
+    ///
+    /// # Errors
+    ///
+    /// Backend failures, including an id that can't be read.
+    pub async fn made_less_by_bank(
+        &mut self,
+        payment: TransactionId,
+        from_minor: i64,
+    ) -> Result<Option<SourceRecordId>, StoreError> {
+        let row = sqlx::query(
+            "SELECT s.id FROM transaction_sources AS s \
+             JOIN transactions AS t ON t.id = s.transaction_id \
+             WHERE t.id = ? AND s.amount_minor = t.amount_minor \
+             AND s.made_less_from_minor >= ? ORDER BY s.id LIMIT 1",
+        )
+        .bind(payment.to_string())
+        .bind(from_minor)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        row.as_ref().map(|row| parsed(row, "id")).transpose()
+    }
+
+    /// Has the bills of `item` looked at as bills are matched next, as if the write had changed it.
+    ///
+    /// # Errors
+    ///
+    /// Backend failures.
+    pub async fn look_at_bills_of(&mut self, item: PlannedItemId) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO bills_to_match (item_id) SELECT id FROM planned_items WHERE id = ? \
+             ON CONFLICT (item_id) DO UPDATE SET waits = 0",
+        )
+        .bind(item.to_string())
+        .execute(&mut *self.tx)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+        Ok(())
+    }
+
+    /// The records of `provider_account` are about to be held. What banks made less of one goes on with
+    /// the purchase's other records of its amount: the purchase is the same.
+    pub(crate) async fn hand_made_less_over(
+        &mut self,
+        provider_account: ProviderAccountId,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE transaction_sources SET made_less_from_minor = \
+             max(coalesce(transaction_sources.made_less_from_minor, 0), gone.made_less_from_minor) \
+             FROM transaction_sources AS gone \
+             WHERE gone.provider_account_ref = ?1 AND gone.made_less_from_minor IS NOT NULL \
+             AND transaction_sources.transaction_id = gone.transaction_id \
+             AND transaction_sources.amount_minor = gone.amount_minor \
+             AND transaction_sources.provider_account_ref <> ?1",
+        )
+        .bind(provider_account.to_string())
         .execute(&mut *self.tx)
         .await
         .map_err(StoreError::from_sqlx)?;
@@ -310,6 +389,17 @@ impl StoreTx {
              AND (later.id = ?2 OR later.replaces_provider_txn_id = gone.provider_txn_id) \
              ORDER BY later.id IS ?2 DESC, later.id LIMIT 1) AS later \
              WHERE bills_to_match.corrected_source = ?1",
+            // And with any other record of its amount, as the purchase is the same.
+            "UPDATE transaction_sources SET made_less_from_minor = \
+             max(coalesce(transaction_sources.made_less_from_minor, 0), gone.made_less_from_minor) \
+             FROM transaction_sources AS gone \
+             WHERE gone.id = ?1 AND gone.made_less_from_minor IS NOT NULL \
+             AND transaction_sources.id <> ?1 \
+             AND transaction_sources.transaction_id = gone.transaction_id \
+             AND (transaction_sources.amount_minor = gone.amount_minor \
+             OR +transaction_sources.provider_account_ref = gone.provider_account_ref \
+             AND (transaction_sources.id = ?2 \
+             OR transaction_sources.replaces_provider_txn_id = gone.provider_txn_id))",
         ] {
             sqlx::query(sql)
                 .bind(gone.to_string())

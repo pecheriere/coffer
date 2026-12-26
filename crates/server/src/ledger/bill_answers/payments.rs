@@ -217,6 +217,7 @@ impl Writer<'_> {
             closes: had.is_some_and(|had| had.closes && is_same(had)),
             created_at: self.now,
         };
+        self.links.is_spoken_of(record.transaction);
         self.tx.put_bill_payment(&record).await?;
         self.links.put(record);
         // coffer's own of the payment stay on a bill that is paid still with the rest of it.

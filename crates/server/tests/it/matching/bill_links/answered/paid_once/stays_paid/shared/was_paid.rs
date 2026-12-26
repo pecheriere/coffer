@@ -14,7 +14,7 @@ impl Rent {
     }
 
     /// Alice or the agent says that `minor_units` of `payment` paid the storage's bill of `on`.
-    async fn paid_the_storage(
+    pub(super) async fn paid_the_storage(
         &mut self,
         by_agent: bool,
         storage: &Value,
@@ -26,7 +26,7 @@ impl Rent {
     }
 
     /// The storage, of 700 every month.
-    async fn adds_storage(&mut self) -> Value {
+    pub(super) async fn adds_storage(&mut self) -> Value {
         let own = self.turns_to_storage(700).await;
         std::mem::replace(&mut self.item, own)
     }

@@ -299,6 +299,7 @@ impl Ledger {
         let mut is_new = !writer.written.is_empty();
         loop {
             if is_new {
+                writer.follow_words().await?;
                 writer.tx.match_bills().await?;
                 let (last, now) = stored.again(writer.tx, month).await?;
                 before.get_or_insert(last);
@@ -372,6 +373,7 @@ impl Ledger {
         let found = (&stored, records);
         let mut writer = Writer::new(&mut tx, item, speaker, now, found).await?;
         writer.take_back(on).await?;
+        writer.follow_words().await?;
         let written = writer.written;
         let ways = Ways::read(&mut tx).await?;
         if written.is_empty() {

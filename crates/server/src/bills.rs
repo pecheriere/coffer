@@ -8,7 +8,8 @@
 //! people said of a payment that is merged or deleted, or of an item that is deleted. `standing`
 //! says which links stand once something they rest on changed, and `again` which go because their
 //! payment counts again and their bill was paid meanwhile. Before all of them, `corrected` has links
-//! follow the payments that banks corrected. `whose` alone says whose word stands.
+//! follow the payments that banks corrected; `shifted` has what those took follow somebody's words.
+//! `whose` alone says whose word stands.
 
 mod again;
 mod corrected;
@@ -17,6 +18,7 @@ mod input;
 mod kept;
 pub(crate) mod naming;
 mod said;
+mod shifted;
 mod standing;
 pub(crate) mod stored;
 pub(crate) mod whose;
@@ -54,6 +56,7 @@ use crate::tasks::{Backoff, pause, supervise};
 pub(crate) use self::input::bill_days;
 pub(crate) use self::kept::{PlanBefore, is_still_paid};
 pub(crate) use self::said::{ItemSaid, Matched, SaidOfBills};
+pub(crate) use self::shifted::{PartsSaid, follow_words};
 
 /// Who the audit log says made or took back coffer's own links.
 const REASON: &str = "system:bills";
