@@ -792,7 +792,7 @@ part of `months.rs`, about 1,000 lines. An estimate of what is added, without te
   others from their first day, so that it has what they had no room for. A period that a new schedule ended keeps what it had spent.
   **What a row says.** Beside what was left it holds what that was worked out from (migration 0073): the budget's amount in that month as
   the row was written, and what covers had moved to it by then, below 0 when it had lent more. Spent before is the amount and the covers
-  less what was left. A garden of 1,000 a quarter spent 200 and lent 100 in October: the row says 700 left, 1,000 and -100. With 50 spent
+  less what was left. The audit entry of the row, `budget.open`, says the same three: `left_minor`, `amount_minor` and `covered_minor`. A garden of 1,000 a quarter spent 200 and lent 100 in October: the row says 700 left, 1,000 and -100. With 50 spent
   in November its bucket shows 250 of 900, and 650 left. A cover that gave it 100 while it spent nothing leaves 1,100 of 1,100. 100 that
   came back while it spent nothing leave 1,000, and the next 100 spent leave 1,000 still. Budgets of one category share each later month from what each had used by then, and one without a row takes
   no older purchase off another's. A period that begins in the row's month or later reads no row, nor does any month before it.

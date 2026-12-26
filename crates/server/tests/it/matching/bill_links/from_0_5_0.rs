@@ -5,9 +5,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use coffer_domain::audit::AuditChanges;
 use coffer_domain::forecast::{BudgetOpening, HeldPurchase, OpeningParts};
 use coffer_domain::time::ManualClock;
-use coffer_store::{LeftByVersion, Store, StoreError};
+use coffer_store::{AuditFilter, LeftByVersion, PageRequest, Store, StoreError};
 use jiff::tz::TimeZone;
 
 /// The last migration of coffer 0.5.0.
@@ -141,6 +142,41 @@ async fn the_first_start_writes_what_each_budget_had_left_and_from_what() {
     assert_eq!(store.budget_openings().await.unwrap(), written());
     let waiting = store.items_awaiting_first_matching().await.unwrap();
     assert!(waiting.is_empty(), "every item was matched");
+}
+
+/// The garden had 1,000.00, lent 100.00 and spent 250.00: 650.00 were left.
+#[tokio::test]
+async fn the_audit_log_says_what_was_left_and_from_what() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("coffer.db");
+    left_by(&path, OF_0_5_0).await.close().await;
+    let store = upgraded_in_november(&path).await;
+
+    start(&store).await.unwrap();
+
+    let opened = [
+        (GARDEN, 65_000, 100_000, -10_000),
+        (TREES, 10_000, 50_000, 10_000),
+        (TOOLS, 34_000, 30_000, 0),
+    ];
+    for (item, left, amount, covered) in opened {
+        let filter = AuditFilter {
+            entity_type: Some("planned_item".to_owned()),
+            entity_id: Some(item.to_owned()),
+            ..AuditFilter::default()
+        };
+        let page = PageRequest::default();
+        let mut entries = store.list_audit(&filter, &page).await.unwrap().items;
+        entries.retain(|one| one.action == "budget.open");
+        assert_eq!(entries.len(), 1, "one entry for each budget");
+        let said = AuditChanges::new()
+            .set("month", "2026-11")
+            .set("currency", "USD")
+            .set("left_minor", left)
+            .set("amount_minor", amount)
+            .set("covered_minor", covered);
+        assert_eq!(entries[0].changes, said);
+    }
 }
 
 /// It stops as it writes the openings, or once they are written and before it matched the rent. The
