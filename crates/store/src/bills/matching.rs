@@ -196,9 +196,15 @@ pub struct PaymentRow {
     /// Whether the texts are somebody's own, since no bank reported it.
     pub is_typed: bool,
     pub parts: Vec<PaymentPart>,
-    /// Whether some of it is filed to a goal.
-    pub is_a_goals: bool,
     pub may_be_duplicate: bool,
+}
+
+impl PaymentRow {
+    /// Whether some of it is filed to a goal.
+    #[must_use]
+    pub fn is_a_goals(&self) -> bool {
+        self.parts.iter().any(|part| part.goal.is_some())
+    }
 }
 
 /// What is read of one item's bills.
@@ -287,7 +293,6 @@ fn payment_row(row: &SqliteRow) -> Result<PaymentRow, StoreError> {
             goal: parsed_opt(row, "goal_id")?,
             amount_minor: part.map_or(paid, i64::saturating_neg),
         }],
-        is_a_goals: text_opt(row, "goal_id")?.is_some(),
         may_be_duplicate: int(row, "flag_possible_duplicate")? == 1,
     })
 }
@@ -615,7 +620,6 @@ impl StoreTx {
             let is_same = next.transaction == first.transaction;
             if is_same {
                 first.parts.append(&mut next.parts);
-                first.is_a_goals |= next.is_a_goals;
             }
             is_same
         });

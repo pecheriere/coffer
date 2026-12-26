@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 
-use super::goals::{GoalPayment, part_of};
+use super::goals::{GoalPart, GoalPayment, part_of};
 use crate::bills::{
     BillLink, Bills, ClosedBy, LinkNotCounted, RefundBesideBill, TakenOfGoal, TakenOfPayment,
     WhyNotCounted,
@@ -75,13 +75,25 @@ impl Refunds {
         }
         let said = &mut refunds.said;
         said.sort_by_key(|row| (row.posted_on, row.transaction, row.category));
+        // What came back to a goal and to no goal is one refund.
+        said.dedup_by(|next, first| {
+            let is_same = (next.transaction, next.category) == (first.transaction, first.category);
+            if is_same {
+                first.spent_minor = first.spent_minor.saturating_add(next.spent_minor);
+            }
+            is_same
+        });
         refunds.beside = said.iter().map(beside).collect();
         refunds
     }
 
-    /// Reads those filed to goals, and gives the charges of bills that they undid.
-    fn read_goals(&mut self, goals: &OfGoals<'_>, is_closed: &Paying) -> BTreeSet<ChargeId> {
-        let taken = goals.taken.iter().filter(|one| one.amount.minor_units > 0);
+    /// Reads those filed to goals, and gives the parts of goals that they undid of what paid bills.
+    fn read_goals(&mut self, goals: &OfGoals<'_>, is_closed: &Paying) -> BTreeSet<GoalPart> {
+        // One that is only in question paid no bill, though its goal is lowered.
+        let taken = goals
+            .taken
+            .iter()
+            .filter(|one| one.amount.minor_units > 0 && is_closed.contains_key(&one.transaction));
         let taken: BTreeMap<_, _> = taken
             .map(|one| (part_of(one), i128::from(one.amount.minor_units)))
             .collect();
@@ -96,7 +108,7 @@ impl Refunds {
                 possible_duplicate: false,
             });
         }
-        let mut charges = BTreeSet::new();
+        let mut parts = BTreeSet::new();
         for (goal, rows) in by_goal {
             for (refund, charge) in undone(&rows, is_closed).undone {
                 let (refund, charge) = (&rows[refund], &rows[charge]);
@@ -104,7 +116,7 @@ impl Refunds {
                 let Some(&of_bills) = taken.get(&part) else {
                     continue;
                 };
-                charges.insert((charge.transaction, charge.category));
+                parts.insert(part);
                 self.said.push(*refund);
                 if let Some(amount) = kept(refund, charge, of_bills, is_closed) {
                     self.kept_off_goals.push(TakenOfGoal {
@@ -117,7 +129,7 @@ impl Refunds {
                 }
             }
         }
-        charges
+        parts
     }
 
     /// Reads those filed to no goal.
@@ -251,18 +263,18 @@ impl Charged {
     }
 }
 
-/// What bills take of each charge of the payments that pay them, but for those `undone` by refunds
-/// of goals: a charge comes back once.
+/// What bills take of each charge of the payments that pay them, but for the parts of goals that
+/// refunds filed to those have `undone`: each comes back once. The rest of the charge still can: 60
+/// of a goal and 40 of groceries come back as they were filed.
 fn taken(
     bills: &Bills,
     goals: &OfGoals<'_>,
     paying: &Paying,
-    undone: &BTreeSet<ChargeId>,
+    undone: &BTreeSet<GoalPart>,
 ) -> BTreeMap<ChargeId, Charged> {
     let mut taken: BTreeMap<ChargeId, Charged> = BTreeMap::new();
-    let counts = |id: &ChargeId, amount: Money| {
-        amount.minor_units > 0 && paying.contains_key(&id.0) && !undone.contains(id)
-    };
+    let counts =
+        |id: &ChargeId, amount: Money| amount.minor_units > 0 && paying.contains_key(&id.0);
     for one in bills.taken().payments() {
         let id = (one.transaction, one.category);
         if counts(&id, one.amount) {
@@ -276,7 +288,7 @@ fn taken(
         .collect();
     for one in goals.taken {
         let id = (one.transaction, one.category);
-        if counts(&id, one.amount) {
+        if counts(&id, one.amount) && !undone.contains(&part_of(one)) {
             let nothing = || Charged::nothing(one.posted_on, one.amount.currency);
             let charged = taken.entry(id).or_insert_with(nothing);
             let minor = one.amount.minor_units;

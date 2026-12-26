@@ -1,23 +1,17 @@
 //! A payment filed to a goal that paid a bill too: what is linked is the bill's, taken from what is
-//! filed to no goal first, and only the rest is the goal's (bill matching design §8). The property
-//! works out what is held, spent and free from that, beside what the readers say.
+//! filed to no goal first, and only the rest is the goal's (bill matching design §8).
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use jiff::ToSpan;
 use jiff::civil::{Date, date};
-use proptest::prelude::Strategy;
-use proptest::strategy::ValueTree;
-use proptest::test_runner::TestRunner;
-use proptest::{collection, option, prop_assert_eq, proptest, sample};
 
 use super::super::super::{budget, cash, eur, goal};
 use super::super::{AS_OF, Answers, id, line, monthly, one_off, usd};
-use super::{NOV_1, NOV_9, NOV_10, NOV_12, Stored, groceries, refunds};
+use super::{NOV_1, NOV_9, NOV_10, NOV_12, NOV_20, Stored, groceries, refunds};
 use crate::bills::{BillPayment, BillRefusal, LinkBasis, PaymentPart, PaymentWords, Weight};
-use crate::forecast::{ForecastError, GoalPayment, ItemInput, SpentTransaction};
+use crate::forecast::{ForecastError, ForecastInput, GoalPayment, ItemInput, SpentTransaction};
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::plan::{GoalSpending, PlanSchedule};
+
+mod drawn;
 
 /// A part of a payment: its category, the goal it is filed to, and how much it is.
 type Part = (CategoryId, Option<PlannedItemId>, i64);
@@ -232,6 +226,140 @@ fn a_refund_filed_to_no_goal_is_not_the_budgets_either() {
     assert_eq!(refunds(&answers), [(back, usd(100))]);
 }
 
+/// 60 of the roof and 40 of groceries paid a hamper of 100, and all of it came back filed as it was.
+/// The groceries spent 200 before, so 300 of their 500 are left, and the roof still needs its 200.
+#[test]
+fn a_payment_shared_with_a_goal_comes_back_whole() {
+    let food = CategoryId::new();
+    let hamper = one_off("Hamper", usd(100), NOV_10, food);
+    let roof = due("Roof", 200);
+    let mut stored = with(1_000, &hamper, &[&roof, &groceries(food)]);
+    file(&mut stored, NOV_1, &[(food, None, 200)]);
+    let to_roof = Some(id(&roof));
+    let paid = file(&mut stored, NOV_9, &[(food, to_roof, 60), (food, None, 40)]);
+    stored.link(paid, &hamper, NOV_10, 100);
+    let parts = [(food, to_roof, -60), (food, None, -40)];
+    let back = file(&mut stored, NOV_12, &parts);
+
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Groceries"), [500, 200, 300, 0]);
+    assert_eq!(aside(&answers), [200, 0]);
+    assert_eq!(free(&answers), 1_000 - 300 - 200);
+    assert_eq!(refunds(&answers), [(back, usd(100))]);
+}
+
+/// The 60 of the roof aren't the repair's, as somebody said, but may be a fence of 50. They paid no
+/// bill, so when they come back they are the roof's: it needs its 200 again, beside the 50.
+#[test]
+fn a_refund_of_a_goals_payment_that_paid_no_bill_is_the_goals() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(500), NOV_10, category);
+    let fence = one_off("Fence", usd(50), NOV_10, category);
+    let roof = due("Roof", 200);
+    let mut stored = with(1_000, &repair, &[&roof]);
+    stored.bill(&[&fence], NOV_1);
+    let to_roof = Some(id(&roof));
+    let paid = file(&mut stored, NOV_9, &[(category, to_roof, 60)]);
+    stored.link(paid, &repair, NOV_10, 60);
+    stored.bills.links[0].basis = LinkBasis::Agent;
+    stored.bills.refusals.push(BillRefusal {
+        transaction: paid,
+        item: id(&repair),
+        by: Weight::Member,
+    });
+    assert_eq!(aside(&stored.answers()), [150, 50]);
+
+    file(&mut stored, NOV_12, &[(category, to_roof, -60)]);
+    let answers = stored.answers();
+    assert_eq!(aside(&answers), [200, 0]);
+    assert_eq!(free(&answers), 1_000 - 500 - 50 - 200);
+    assert_eq!(refunds(&answers), []);
+}
+
+/// 100 filed to no goal paid the repair and came back filed to the roof, which spent 50 of its 200.
+/// The roof was never charged for them, so they give it back what it spent and it needs all 200,
+/// though it did spend 50: that asks for too much, as for budgets.
+#[test]
+fn a_refund_filed_to_a_goal_that_was_not_charged_is_the_goals() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(100), NOV_10, category);
+    let roof = due("Roof", 200);
+    let mut stored = with(1_000, &repair, &[&roof]);
+    let to_roof = Some(id(&roof));
+    file(&mut stored, NOV_1, &[(category, to_roof, 50)]);
+    let paid = file(&mut stored, NOV_9, &[(category, None, 100)]);
+    stored.link(paid, &repair, NOV_10, 100);
+    assert_eq!(aside(&stored.answers()), [150, 50]);
+
+    file(&mut stored, NOV_12, &[(category, to_roof, -100)]);
+    let answers = stored.answers();
+    assert_eq!(aside(&answers), [200, 0]);
+    assert_eq!(free(&answers), 800);
+    assert_eq!(refunds(&answers), []);
+}
+
+/// A payment of 150 less 50 that a split gave back to the roof is 100 that left the account, and the
+/// repair took all 100. So the roof got nothing: it spent 50 before and still did, and of the 900
+/// left it keeps 150.
+#[test]
+fn what_a_split_gave_back_to_a_goal_is_the_bills_that_took_all_of_it() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(100), NOV_10, category);
+    let roof = due("Roof", 200);
+    let mut stored = with(900, &repair, &[&roof]);
+    let to_roof = Some(id(&roof));
+    file(&mut stored, NOV_1, &[(category, to_roof, 50)]);
+    let parts = [(category, None, 150), (category, to_roof, -50)];
+    let paid = file(&mut stored, NOV_9, &parts);
+    stored.link(paid, &repair, NOV_10, 100);
+
+    let answers = stored.answers();
+    assert_eq!(aside(&answers), [150, 50]);
+    assert_eq!(free(&answers), 750);
+}
+
+/// Somebody said that the 100 were for a bill, though its date is gone or it is in euros. The roof
+/// didn't spend them then, and the repair is owed all the same. That asks for too much, as it does
+/// where the 100 are a budget's.
+#[test]
+fn a_link_that_pays_nothing_still_keeps_its_payment_off_the_goal() {
+    let category = CategoryId::new();
+    let roof = due("Roof", 100);
+    let dollars = one_off("Repair", usd(100), NOV_10, category);
+    let euros = one_off("Repair", eur(100), NOV_10, category);
+    for (repair, on, free_money) in [(dollars, NOV_12, 700), (euros, NOV_10, 800)] {
+        let mut stored = with(900, &repair, &[&roof]);
+        let paid = file(&mut stored, NOV_9, &[(category, Some(id(&roof)), 100)]);
+        assert_eq!(aside(&stored.answers()), [0, 100], "{on}");
+        stored.link(paid, &repair, on, 100);
+
+        let answers = stored.answers();
+        assert_eq!(aside(&answers), [100, 0], "{on}");
+        assert_eq!(free(&answers), free_money, "{on}");
+        assert_eq!(answers.bucket("Repair").left, repair.amount, "{on}");
+    }
+}
+
+/// The roof was begun on 9 November, when 100 were spent on it, of which a repair took 60. So 40 were
+/// spent by its start.
+#[test]
+fn what_a_bill_took_was_not_spent_by_the_goals_start() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(60), NOV_10, category);
+    let roof = goal("Roof", usd(200), NOV_9, NOV_20, 0);
+    let mut stored = with(1_000, &repair, &[&roof]);
+    let paid = file(&mut stored, NOV_9, &[(category, Some(id(&roof)), 100)]);
+    file(&mut stored, NOV_10, &[(category, Some(id(&roof)), 30)]);
+    stored.link(paid, &repair, NOV_10, 60);
+    let of_goal = |input: ForecastInput| {
+        let mut items = input.items.into_iter();
+        let goal = items.find(|item| item.name == "Roof").unwrap();
+        [goal.goal_spent_minor, goal.goal_spent_by_start_minor]
+    };
+    assert_eq!(of_goal(stored.forecast.clone()), [130, 100]);
+    assert_eq!(of_goal(stored.input()), [70, 40]);
+}
+
 /// The roof is saved for in euros. What was paid in dollars lowers nothing of it, and is said to be
 /// its spending only while no bill took it.
 #[test]
@@ -312,317 +440,6 @@ fn a_goals_payments_are_all_given_or_the_answer_is_refused() {
     let planned = stored.forecast.items.iter_mut();
     planned.for_each(|item| item.goal_spent_minor = 0);
     assert_eq!(aside(&stored.answers()), [100, 0]);
-}
-
-const TARGET: i64 = 300;
-const CASH: i64 = 1_000_000;
-
-/// Where a part is filed: 0 is no goal, then the goals by their ids, and the category.
-type Filed = (usize, usize);
-
-#[derive(Debug, Clone)]
-struct Paid {
-    /// Days after 26 October.
-    day: i64,
-    parts: Vec<(Filed, i64)>,
-    /// What a split of it gave back in the last category, and to which goal.
-    gave_back: Option<(usize, i64)>,
-    /// Which bill it is linked to, and for how much of it in percent.
-    links: Vec<(usize, i64)>,
-}
-
-#[derive(Debug, Clone)]
-struct Drawn {
-    bills: Vec<(usize, i64)>,
-    payments: Vec<Paid>,
-    /// Which part of which payment comes back, how much of it in percent, and whether that is filed
-    /// to the goal as the part is.
-    refund: Option<(usize, usize, i64, bool)>,
-}
-
-fn drawn() -> impl Strategy<Value = Drawn> {
-    let part = ((0_usize..3, 0_usize..2), 1_i64..200);
-    let back = option::weighted(0.2, (0_usize..3, 1_i64..60));
-    let link = (0_usize..3, sample::select(vec![20, 50, 70, 100, 100]));
-    let paid = (
-        0_i64..20,
-        collection::vec(part, 1..4),
-        back,
-        collection::vec(link, 0..3),
-    );
-    let paid = paid.prop_map(|(day, parts, gave_back, links)| Paid {
-        day,
-        parts,
-        gave_back,
-        links,
-    });
-    let percent = sample::select(vec![10, 30, 50, 100, 100, 110, 120]);
-    let refund = (
-        0_usize..5,
-        0_usize..3,
-        percent,
-        proptest::bool::weighted(0.7),
-    );
-    let all = (
-        collection::vec((0_usize..3, 20_i64..250), 3),
-        collection::vec(paid, 1..5),
-        option::weighted(0.7, refund),
-    );
-    all.prop_map(|(bills, payments, refund)| Drawn {
-        bills,
-        payments,
-        refund,
-    })
-}
-
-/// What became of one payment, worked out by hand.
-struct Worked {
-    transaction: TransactionId,
-    on: Date,
-    parts: BTreeMap<Filed, i64>,
-    /// What is no bill's of each.
-    left: BTreeMap<Filed, i64>,
-    linked: Vec<(usize, i64)>,
-}
-
-impl Worked {
-    /// Each bill in turn takes from its own category and then from the others, and only when all of
-    /// that is gone does the same with what is filed to goals. All linked, all is the bills'.
-    fn take(&mut self, bills: &[(usize, i64)]) {
-        self.left = self.parts.clone();
-        let linked: i64 = self.linked.iter().map(|(_, minor)| minor).sum();
-        if linked == self.parts.values().sum::<i64>() {
-            self.left.values_mut().for_each(|left| *left = 0);
-            return;
-        }
-        let mut owed = self.linked.clone();
-        for (of_goals, is_own) in [(false, true), (false, false), (true, true), (true, false)] {
-            for (bill, minor) in &mut owed {
-                for ((goal, category), left) in &mut self.left {
-                    let is_its = *category == bills[*bill].0 || !is_own;
-                    if (*goal > 0) == of_goals && is_its && *left > 0 {
-                        let taken = (*left).min(*minor);
-                        *left -= taken;
-                        *minor -= taken;
-                    }
-                }
-            }
-        }
-    }
-
-    fn taken(&self, filed: Filed) -> i64 {
-        let of = |amounts: &BTreeMap<Filed, i64>| amounts.get(&filed).copied().unwrap_or(0);
-        of(&self.parts) - of(&self.left)
-    }
-
-    /// What it was charged for as a refund filed so sees it, and what of that is bills'.
-    fn charge(&self, (goal, category): Filed) -> (i64, i64) {
-        let all = |filed| self.parts.get(&filed).copied().unwrap_or(0);
-        if goal > 0 {
-            return (all((goal, category)), self.taken((goal, category)));
-        }
-        let goals = (1..3).map(|goal| (goal, category));
-        let goals = goals.filter(|&filed| self.taken(filed) > 0);
-        let own = (all((0, category)), self.taken((0, category)));
-        goals.fold(own, |(charged, taken), filed| {
-            (charged + all(filed), taken + self.taken(filed))
-        })
-    }
-}
-
-/// A household as it is stored, and what is to be said of it.
-struct Expected {
-    stored: Stored,
-    payments: Vec<Worked>,
-    goals: Vec<PlannedItemId>,
-    goals_spent: [i64; 3],
-    free: i64,
-    cases: BTreeSet<&'static str>,
-}
-
-fn expected(drawn: &Drawn) -> Expected {
-    let mut categories = [CategoryId::new(), CategoryId::new(), CategoryId::new()];
-    categories.sort();
-    let mut goals = [due("Roof", TARGET), due("Boat", TARGET)];
-    goals.sort_by_key(id);
-    let goal_ids: Vec<_> = goals.iter().map(id).collect();
-    let bills = drawn.bills.iter();
-    let bills = bills.map(|&(at, minor)| one_off("Bill", usd(minor), NOV_10, categories[at]));
-    let bills: Vec<ItemInput> = bills.collect();
-    let budgets = categories.map(groceries);
-    let mut stored = with(CASH, &bills[0], &[&goals[0], &goals[1]]);
-    stored.plan(&budgets.each_ref());
-    for bill in &bills[1..] {
-        stored.bill(&[bill], NOV_1);
-    }
-    let real = |(goal, category): Filed, minor| -> Part {
-        let goal = goal.checked_sub(1).map(|at| goal_ids[at]);
-        (categories[category], goal, minor)
-    };
-
-    let mut cases = BTreeSet::new();
-    let mut paid = [0; 3];
-    let mut payments = Vec::new();
-    for one in &drawn.payments {
-        let on = date(2026, 10, 26).checked_add(one.day.days()).unwrap();
-        let mut parts: BTreeMap<Filed, i64> = BTreeMap::new();
-        for &(filed, minor) in &one.parts {
-            *parts.entry(filed).or_default() += minor;
-        }
-        let bought: i64 = parts.values().sum();
-        if let Some((goal, back)) = one.gave_back.filter(|(_, back)| *back < bought) {
-            parts.insert((goal, 2), -back);
-            cases.insert("a split that gave back");
-        }
-        let all: i64 = parts.values().sum();
-        // With two bills and two parts of goals, no rule says which bill took which part.
-        let is_one_part = parts.keys().filter(|(goal, _)| *goal > 0).count() < 2;
-        let mut linked: Vec<(usize, i64)> = Vec::new();
-        for &(bill, percent) in one.links.iter().take(if is_one_part { 2 } else { 1 }) {
-            let rest = all - linked.iter().map(|(_, minor)| minor).sum::<i64>();
-            let minor = (all * percent / 100).min(rest);
-            if minor > 0 && linked.iter().all(|(other, _)| *other != bill) {
-                linked.push((bill, minor));
-            }
-        }
-        let filed: Vec<Part> = parts.iter().map(|(&at, &minor)| real(at, minor)).collect();
-        let transaction = file(&mut stored, on, &filed);
-        for &(bill, minor) in &linked {
-            stored.link(transaction, &bills[bill], NOV_10, minor);
-            paid[bill] += minor;
-        }
-        let mut worked = Worked {
-            transaction,
-            on,
-            parts,
-            left: BTreeMap::new(),
-            linked,
-        };
-        worked.take(&drawn.bills);
-        payments.push(worked);
-    }
-
-    // In each category this month, and of each goal since ever.
-    let (mut budgets_spent, mut goals_spent) = ([0; 3], [0; 3]);
-    for one in &payments {
-        for (&(goal, category), &left) in &one.left {
-            if goal > 0 {
-                goals_spent[goal] += left;
-            } else if one.on >= NOV_1 {
-                budgets_spent[category] += left;
-            }
-            let taken = one.taken((goal, category));
-            if goal > 0 && taken > 0 {
-                let is_whole = left == 0;
-                cases.insert(if is_whole {
-                    "all of a goal's part"
-                } else {
-                    "some of it"
-                });
-            }
-            if goal > 0 && left > 0 && !one.linked.is_empty() && taken == 0 {
-                cases.insert("a goal's part that a bill left");
-            }
-        }
-    }
-    let is_closed = |bill: usize| paid[bill] >= drawn.bills[bill].1;
-    if let Some((at, part, percent, is_filed_so)) = drawn.refund {
-        let one = &payments[at % payments.len()];
-        let (&(goal, category), &minor) = one.parts.iter().nth(part % one.parts.len()).unwrap();
-        if minor > 0 {
-            let back = (minor * percent / 100).max(1);
-            let filed = (if is_filed_so { goal } else { 0 }, category);
-            let mut newest: Vec<&Worked> = payments.iter().collect();
-            newest.sort_by_key(|one| std::cmp::Reverse((one.on, one.transaction)));
-            let charges = newest.into_iter().map(|one| (one, one.charge(filed)));
-            let mut charges = charges.filter(|(_, (charged, _))| {
-                charged * 25 <= back * 100 && back * 100 <= charged * 110
-            });
-            let kept = charges.next().map_or(0, |(one, (charged, taken))| {
-                let is_done = one.linked.iter().all(|(bill, _)| is_closed(*bill));
-                if is_done && taken > 0 {
-                    (back - (charged - taken)).clamp(0, taken)
-                } else {
-                    0
-                }
-            });
-            if filed.0 > 0 {
-                goals_spent[filed.0] += kept - back;
-            } else {
-                budgets_spent[category] += kept - back;
-            }
-            if kept > 0 && goal > 0 {
-                let is_goals = filed.0 > 0;
-                cases.insert(if is_goals {
-                    "kept off a goal"
-                } else {
-                    "kept off a budget"
-                });
-            }
-            file(&mut stored, AS_OF, &[real(filed, -back)]);
-        }
-    }
-    // Nothing is in question.
-    for bill in &bills {
-        let refused = payments.iter().map(|one| BillRefusal {
-            transaction: one.transaction,
-            item: id(bill),
-            by: Weight::Member,
-        });
-        stored.bills.refusals.extend(refused);
-    }
-
-    let held = drawn.bills.iter().zip(paid);
-    let held: i64 = held.map(|((_, costs), paid)| (costs - paid).max(0)).sum();
-    let budgets = budgets_spent.map(|spent: i64| 500 - spent.clamp(0, 500));
-    let aside = [1, 2].map(|goal| TARGET - goals_spent[goal].clamp(0, TARGET));
-    Expected {
-        stored,
-        payments,
-        goals: goal_ids,
-        goals_spent,
-        free: CASH - held - budgets.iter().sum::<i64>() - aside.iter().sum::<i64>(),
-        cases,
-    }
-}
-
-proptest! {
-    #[test]
-    fn money_of_a_payment_is_counted_once(drawn in drawn()) {
-        let expected = expected(&drawn);
-        let bills = expected.stored.build().unwrap();
-        for one in &expected.payments {
-            let taken = bills.taken();
-            let of_budgets = taken.payments().iter().filter(|of| of.transaction == one.transaction);
-            let of_goals = taken.goals().iter().filter(|of| of.transaction == one.transaction);
-            let all = of_budgets.map(|of| of.amount).chain(of_goals.map(|of| of.amount));
-            let linked: i64 = one.linked.iter().map(|(_, minor)| minor).sum();
-            prop_assert_eq!(all.map(|amount| amount.minor_units).sum::<i64>(), linked);
-        }
-        let input = expected.stored.input();
-        for (at, goal) in expected.goals.iter().enumerate() {
-            let item = input.items.iter().find(|item| id(item) == *goal).unwrap();
-            prop_assert_eq!(item.goal_spent_minor, expected.goals_spent[at + 1]);
-        }
-        prop_assert_eq!(free(&Answers::read(&input)), expected.free);
-    }
-}
-
-/// The property says something only of what is drawn often.
-#[test]
-fn the_payments_drawn_are_shared_between_bills_and_goals() {
-    let mut runner = TestRunner::deterministic();
-    let mut found: BTreeMap<&str, usize> = BTreeMap::new();
-    for _ in 0..2_000 {
-        let drawn = drawn().new_tree(&mut runner).unwrap().current();
-        for case in expected(&drawn).cases {
-            *found.entry(case).or_default() += 1;
-        }
-    }
-    assert_eq!(found.len(), 6);
-    for (case, times) in found {
-        assert!(times >= 60, "{case}");
-    }
 }
 
 /// So that a budget is one: the helpers of the other tests name it.

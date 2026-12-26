@@ -16,12 +16,10 @@
 //! - **An item with a row that can't be read** owes what the plan says, for as long as it may.
 //! - **What bills take off budgets** is no more than what the forecast counts as spent: a payment on
 //!   an account that it leaves out never was in a budget's month.
-//!
+//! - **What a bill took of a payment filed to a goal**, its goal didn't spend.
 //! - **What a cover took of a date** is that date's alone, and goes with it where a what-if moves it.
 //!   A lend that moves no money, as its target is gone, has to be left out by the caller: the
 //!   forecast takes such a one back, and the list of bills doesn't.
-
-//! - **What a bill took of a payment filed to a goal**, its goal didn't spend.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

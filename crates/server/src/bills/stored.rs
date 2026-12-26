@@ -317,7 +317,7 @@ impl Plan {
                 .into_iter()
                 .partition(|one: &BillPayment| {
                     let id = one.transaction();
-                    linked.contains(&id) || !payments.rows[&id].is_a_goals
+                    linked.contains(&id) || !payments.rows[&id].is_a_goals()
                 });
         let input = self.input(may_pay);
         let bills = Bills::new(&input);

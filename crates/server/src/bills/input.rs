@@ -239,7 +239,7 @@ pub(super) fn words(payee: Option<&str>, description: &str) -> PaymentWords {
 pub(super) fn payments(rows: Vec<PaymentRow>, links: &[BillLink]) -> Vec<BillPayment> {
     let linked: BTreeSet<_> = links.iter().map(|link| link.transaction).collect();
     rows.into_iter()
-        .filter(|row| !row.is_a_goals || linked.contains(&row.transaction))
+        .filter(|row| !row.is_a_goals() || linked.contains(&row.transaction))
         .filter_map(|row| payment(&row))
         .collect()
 }
