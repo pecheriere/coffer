@@ -593,8 +593,9 @@ impl Words {
     }
 }
 
-/// Turns on a rent that is weekly or monthly, in November or once it is over and settled.
-async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
+/// Turns on a rent that is weekly or monthly, in November or once it is over and settled, and the
+/// household as they leave it.
+async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) -> Household {
     let mut home = Household::new(is_weekly).await;
     if is_over {
         home = home.settled_november().await;
@@ -639,7 +640,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             let left = home.words().await.of_storage();
             assert!(left == of_storage, "a member's word on the storage changed");
             listed.after(&home, one, true).await;
-            return;
+            return home;
         }
         // What was said of a bill goes along to its new day, whoever changes the schedule.
         let had = home.days.clone();
@@ -702,6 +703,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             was.is_closed |= now.is_some_and(|now| was.is_whole_with(now));
         }
     }
+    home
 }
 
 /// Runs one case on this thread alone, as `#[tokio::test]` does: the threads of a runtime of many
@@ -710,7 +712,9 @@ fn hold(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
-    let case = members_words_stand(is_weekly, is_over, turns);
+    let case = async {
+        members_words_stand(is_weekly, is_over, turns).await;
+    };
     runtime.unwrap().block_on(case);
 }
 

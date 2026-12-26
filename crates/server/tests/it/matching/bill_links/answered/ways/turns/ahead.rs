@@ -110,14 +110,25 @@ fn turns_ahead() -> impl Strategy<Value = Vec<Move>> {
     })
 }
 
-async fn play(is_weekly: bool, is_over: bool, turns: &[(usize, usize, usize, bool)]) {
+impl Household {
+    /// The state, the amount, what is paid and what is left of the first bill of November.
+    async fn of_november(&self) -> Value {
+        let shown = self.rent.shown().await;
+        let mut bills = shown["bills"].as_array().unwrap().iter();
+        let bill = bills.find(|one| one["due_on"] == NOVEMBER).unwrap();
+        let [amount, paid, left] = ["amount", "paid", "left"].map(|of| &bill[of]["minor_units"]);
+        json!([bill["state"], amount, paid, left])
+    }
+}
+
+async fn play(is_weekly: bool, is_over: bool, turns: &[(usize, usize, usize, bool)]) -> Household {
     let turns = turns.iter().map(|&(kind, payment, on, by_agent)| Move {
         kind,
         payment,
         on,
         by_agent,
     });
-    members_words_stand(is_weekly, is_over, turns.collect()).await;
+    members_words_stand(is_weekly, is_over, turns.collect()).await
 }
 
 /// 500, 300 and 100 paid 900 of the rent of 1,000. The bank dates the 500 later, Alice takes the name
@@ -159,6 +170,46 @@ async fn a_payment_of_a_bill_paid_whole_comes_back_after_its_name_did() {
     for is_weekly in [false, true] {
         play(is_weekly, false, &turns).await;
     }
+}
+
+/// Alice plans a cent for the rent, which 500 and 300 pay. The bank dates the 500 later, she takes the
+/// name off, plans 1,200 and gives the name again. By taking it off she said that no link by it stands,
+/// and by a new one no payment of 500 pays a bill of a cent. So once their day is back the bill is open
+/// at the 1,200 planned now, of which the 500 and the 300 pay 800.
+#[tokio::test]
+async fn a_payment_too_large_for_the_bill_is_judged_anew_after_its_name_went_and_came() {
+    let (plans_a_cent, plans_1_200) = (23, 13);
+    let turns = [
+        ((plans_a_cent, 0, 0, false), json!(["paid", 1, 800, 0])),
+        ((bank::DATES_LATER, 0, 0, false), json!(["paid", 1, 300, 0])),
+        ((TAKES_THE_NAME_OFF, 0, 0, false), json!(["open", 1, 0, 1])),
+        ((plans_1_200, 0, 0, false), json!(["open", 1, 0, 1])),
+        ((NAMES, 0, 0, false), json!(["open", 1, 0, 1])),
+        (
+            (bank::DATES_BACK, 0, 0, false),
+            json!(["open", 1_200, 800, 400]),
+        ),
+    ];
+    let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+    for (at, (_, stands)) in turns.iter().enumerate() {
+        let home = play(false, false, &moves[..=at]).await;
+        assert_eq!(&home.of_november().await, stands, "after turn {at}");
+    }
+}
+
+/// The same, but the name stays, so the 300 pay all of the cent while the 500 are of a day to come. It
+/// is paid by them whatever is planned meanwhile, and the 500 are free once their day is back.
+#[tokio::test]
+async fn a_bill_that_another_payment_covers_stays_paid_at_what_it_was() {
+    let (plans_a_cent, plans_1_200) = (23, 13);
+    let turns = [
+        (plans_a_cent, 0, 0, false),
+        (bank::DATES_LATER, 0, 0, false),
+        (plans_1_200, 0, 0, false),
+        (bank::DATES_BACK, 0, 0, false),
+    ];
+    let home = play(false, false, &turns).await;
+    assert_eq!(home.of_november().await, json!(["paid", 1, 300, 0]));
 }
 
 /// November is over. Alice says that 50 of the 300 paid the rent, and an agent that this was all of it,
