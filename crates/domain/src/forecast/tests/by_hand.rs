@@ -2,7 +2,7 @@
 //! amount than the plan's, or gone. The stored bills are such (bill matching design §8), so each
 //! test hands the readers its own [`Bills`], on 15 November 2026.
 
-use std::cell::RefCell;
+use std::sync::Arc;
 
 use jiff::civil::{Date, date};
 
@@ -11,10 +11,10 @@ use crate::bills::{
     Bill, BillId, BillState, Bills, ByTodaysRules, Candidates, ClosedBy, PaidWith, TakenFromBudgets,
 };
 use crate::forecast::{
-    Bucket, Buckets, BucketsInput, CashProjection, Caution, Coming, CoverInput, Forecast,
-    ForecastInput, FreeMoney, ItemInput, LineSource, LookEntry, NeedsALook, NeedsALookInput,
-    coming_through, compute_buckets, compute_cash_projection, compute_coming, compute_forecast,
-    compute_free_money, needs_a_look,
+    BillsSource, Bucket, Buckets, BucketsInput, CashProjection, Caution, Coming, CoverInput,
+    Forecast, ForecastInput, FreeMoney, ItemInput, LineSource, LookEntry, NeedsALook,
+    NeedsALookInput, coming_through, compute_buckets, compute_cash_projection, compute_coming,
+    compute_forecast, compute_free_money, needs_a_look,
 };
 use crate::ids::{CategoryId, CoverId, PlannedItemId, TransactionId};
 use crate::plan::{CalendarMonth, CoverSource, PlanTier, SettlementKind, Thresholds};
@@ -22,14 +22,12 @@ use crate::plan::{CalendarMonth, CoverSource, PlanTier, SettlementKind, Threshol
 mod in_part;
 mod in_part_properties;
 mod kept;
+mod old_rule_alone;
 
-thread_local! {
-    static BY_HAND: RefCell<Option<Bills>> = const { RefCell::new(None) };
-}
-
-/// The bills a test made by hand, or else `todays`.
-pub(in crate::forecast) fn instead_of(todays: Bills) -> Bills {
-    BY_HAND.with_borrow(Clone::clone).unwrap_or(todays)
+/// `bills`, which take nothing off budgets, for the readers to take.
+fn handed_in(bills: impl IntoIterator<Item = Bill>) -> BillsSource {
+    let bills = Bills::by_todays_rules(bills, TakenFromBudgets::default());
+    BillsSource::HandedIn(Arc::new(bills))
 }
 
 /// Everything the readers say of one household.
@@ -45,8 +43,14 @@ struct Answers {
 
 impl Answers {
     fn of(input: &ForecastInput, bills: Vec<Bill>) -> Self {
-        let bills = Bills::by_todays_rules(bills, TakenFromBudgets::default());
-        BY_HAND.set(Some(bills));
+        Self::read(&ForecastInput {
+            bills: handed_in(bills),
+            ..input.clone()
+        })
+    }
+
+    /// By the bills that `input` says.
+    fn read(input: &ForecastInput) -> Self {
         let free_money = compute_free_money(input).unwrap();
         let buckets = compute_buckets(&BucketsInput {
             forecast: input.clone(),
@@ -66,16 +70,14 @@ impl Answers {
             possible_duplicates: 0,
         })
         .unwrap();
-        let answers = Self {
+        Self {
             forecast: compute_forecast(input).unwrap(),
             projection: compute_cash_projection(input).unwrap(),
             coming: compute_coming(input, coming_through(input.as_of)).unwrap(),
             free_money,
             buckets,
             look,
-        };
-        BY_HAND.set(None);
-        answers
+        }
     }
 
     /// What the item `name` still needs in its forecast line.
@@ -249,7 +251,7 @@ fn a_paid_bill_keeps_what_it_cost() {
 
     assert_eq!(answers.figures("Rent"), [1_000, 1_000, 0, 0]);
     assert_eq!(answers.differing(), []);
-    let payment = line(&answers.forecast, "Rent").payments[0];
+    let payment = &line(&answers.forecast, "Rent").payments[0];
     assert_eq!(payment.amount, usd(1_000));
     let paid_by = payment.paid_by.unwrap();
     assert_eq!((paid_by.amount, paid_by.difference), (usd(1_000), usd(0)));

@@ -8,15 +8,18 @@ use jiff::civil::Date;
 use super::{OccurrenceId, occurrence_of};
 use crate::bills::TakenFromBudgets;
 use crate::forecast::bill_matching::{Bill, Seen};
-use crate::forecast::reduction::{PoolKey, reduce};
-use crate::forecast::{ForecastError, ForecastInput, ItemInput, SpentTransaction, months_after};
+use crate::forecast::reduction::{PoolKey, spent_by_pool};
+use crate::forecast::{
+    ForecastError, ForecastInput, ItemInput, SpentTransaction, months_after, old_rule,
+};
 use crate::ids::{CategoryId, TransactionId};
 use crate::plan::CalendarMonth;
 
 /// One transaction's spending in one category.
 type RowId = (TransactionId, CategoryId);
 
-/// Today's month as the forecast reads it.
+/// Today's month as the forecast reads it by the [old rule](old_rule), whichever bills its other
+/// readers take: the record it is for goes by that rule too.
 pub(super) struct ThisMonth {
     month: CalendarMonth,
     /// Its bills, and any after, that the forecast found paid by a payment of an earlier month.
@@ -35,17 +38,17 @@ impl ThisMonth {
     pub(super) fn read(input: &ForecastInput) -> Result<Self, ForecastError> {
         let month = CalendarMonth::of(input.as_of).map_err(|_| ForecastError::OutOfRange)?;
         let end_exclusive = months_after(input.as_of, input.horizon_months);
-        let reduction = reduce(input, end_exclusive, input.as_of.last_of_month())?;
-        let matching = &reduction.matching;
+        let by_rule = old_rule::read(input, end_exclusive, input.as_of.last_of_month(), None)?;
+        let matching = &by_rule.matching;
         let mut read = Self {
             month,
             paid_early: BTreeSet::new(),
             paid_with: BTreeSet::new(),
             took: BTreeSet::new(),
-            spent: reduction.spent,
-            taken: reduction.answers.taken().clone(),
+            spent: spent_by_pool(input, month, None),
+            taken: by_rule.answers.taken().clone(),
         };
-        for (position, (bill, seen)) in reduction.bills.iter().zip(&matching.seen).enumerate() {
+        for (position, (bill, seen)) in by_rule.looked_at.iter().zip(&matching.seen).enumerate() {
             let at = match *seen {
                 Seen::Paid(at, _) => Some(at),
                 _ => matching.settled_payments.get(&position).copied(),

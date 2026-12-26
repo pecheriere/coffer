@@ -11,11 +11,12 @@
 //! can't take what the month never counted.
 //!
 //! What became of a closed month's bills reaches its readers as [`Bills`](crate::bills::Bills), by
-//! way of [`todays_bills`](super::todays_bills), and what bills take off budgets as the
+//! way of the [`old_rule`](super::old_rule), and what bills take off budgets as the
 //! [`TakenFromBudgets`] that `Bills` holds too.
 //!
-//! Today's month isn't closed: it stays what the forecast says ([`this_month`]), which may give
-//! one of its payments to last month's missed bill where the record calls that bill missed.
+//! Today's month isn't closed: it stays what the forecast says by the old rule ([`this_month`]),
+//! which may give one of its payments to last month's missed bill where the record calls that bill
+//! missed.
 
 use std::collections::BTreeMap;
 
@@ -25,8 +26,8 @@ use jiff::civil::Date;
 use super::bill_matching::{
     BILL_EARLY_PAYMENT_DAYS, Bill, Matching, Seen, after_refunds, payments_read_from,
 };
+use super::old_rule::{budgets_of, taken_of};
 use super::reduction::PoolKey;
-use super::todays_bills::{budgets_of, taken_of};
 use super::{ForecastError, ForecastInput, ItemInput, LineSource, SpentTransaction, money};
 use crate::bills::{Taken, TakenFromBudgets};
 use crate::ids::{CategoryId, PlannedItemId};

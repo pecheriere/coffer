@@ -95,6 +95,7 @@ fn months_fund(months: u8) -> EmergencyFunds {
 /// nothing planned.
 fn household() -> ForecastInput {
     ForecastInput {
+        bills: super::BillsSource::OldRule,
         today: AS_OF,
         as_of: AS_OF,
         horizon_months: 3,

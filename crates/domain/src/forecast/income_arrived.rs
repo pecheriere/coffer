@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use jiff::Span;
 use jiff::civil::Date;
 
-use super::bill_matching::{BILL_EARLY_PAYMENT_DAYS, bills_looked_at_from, close_enough};
 use super::lines::not_counted;
 use super::reduction::ItemAdjustment;
 use super::{
@@ -25,8 +24,29 @@ use crate::ids::AccountId;
 use crate::plan::{PlanDirection, PlanSchedule};
 
 /// How many days before its date planned income may arrive, and how many after a deposit is still
-/// an occurrence's: the week a bill may be paid early.
-const INCOME_EARLY_DAYS: i64 = BILL_EARLY_PAYMENT_DAYS;
+/// an occurrence's.
+const INCOME_EARLY_DAYS: i64 = 7;
+
+/// How many calendar months before `as_of`'s the income that takes a deposit is looked for. It has
+/// its own rules, none of them a bill's: which bills the forecast reads changes nothing here.
+const INCOME_LOOK_BACK_MONTHS: i8 = 1;
+
+/// How far, as a percentage of the amount planned either way, a deposit may be from it and still be
+/// just that pay, not one with something on top.
+const INCOME_TOLERANCE_PERCENT: i128 = 10;
+
+/// The first day whose income a deposit may be.
+fn income_looked_at_from(as_of: Date) -> Date {
+    as_of
+        .first_of_month()
+        .checked_sub(Span::new().months(INCOME_LOOK_BACK_MONTHS))
+        .unwrap_or(Date::MIN)
+}
+
+/// Whether `received` is within the tolerance of `planned`, a positive amount.
+fn close_enough(received: i128, planned: i128) -> bool {
+    (received - planned).abs() * 100 <= planned * INCOME_TOLERANCE_PERCENT
+}
 
 /// How much of the amount planned, as a percentage, a deposit must be at least.
 const INCOME_FROM_PERCENT: i128 = 90;
@@ -187,6 +207,7 @@ fn listed(
             difference: money(received - i128::from(planned.minor_units), planned.currency)?,
         }),
         before_history: false,
+        bill: None,
     })
 }
 
@@ -200,7 +221,7 @@ fn expected(input: &ForecastInput) -> Vec<Expected<'_>> {
         .filter(|account| not_counted(account).is_none())
         .map(|account| account.id)
         .collect();
-    let (from, until) = (bills_looked_at_from(input.as_of), early_until(input.as_of));
+    let (from, until) = (income_looked_at_from(input.as_of), early_until(input.as_of));
     let mut expected: Vec<Expected<'_>> = input
         .items
         .iter()

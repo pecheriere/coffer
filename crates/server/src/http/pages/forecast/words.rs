@@ -64,6 +64,19 @@ impl<'a> Names<'a> {
         )
     }
 
+    /// A bill from last month that nothing paid.
+    fn unpaid(&self, item: LineSource, on: Date, amount: Money) -> String {
+        format!(
+            "{} was due on {} and no payment of about {} has been seen, so it still counts as \
+             needed. If a transaction for it has no category or is marked a possible duplicate, \
+             file it and this goes.{}",
+            self.item(item).unwrap_or("A bill"),
+            day(on),
+            magnitude(amount),
+            how_to_settle(item, on),
+        )
+    }
+
     fn category(&self, id: CategoryId) -> Option<&str> {
         self.categories.get(&id).map(String::as_str)
     }
@@ -418,24 +431,6 @@ fn newer_spending_sentence(total: Money, pending: Money) -> String {
     )
 }
 
-/// A bill from last month that nothing paid.
-fn unpaid_last_month_sentence(
-    names: &Names<'_>,
-    item: LineSource,
-    on: Date,
-    amount: Money,
-) -> String {
-    format!(
-        "{} was due on {} and no payment of about {} has been seen, so it still counts as \
-         needed. If a transaction for it has no category or is marked a possible duplicate, file \
-         it and this goes.{}",
-        names.item(item).unwrap_or("A bill"),
-        day(on),
-        magnitude(amount),
-        how_to_settle(item, on),
-    )
-}
-
 /// A transaction that may be a bill's payment or a budget's spending.
 fn unclear_payment_sentence(
     names: &Names<'_>,
@@ -620,9 +615,7 @@ pub(super) fn caution_sentence(caution: &Caution, as_of: Date, names: &Names<'_>
             possible_duplicates: duplicates,
             ..
         } => last_month_loose_sentence(*count, *total, *duplicates),
-        Caution::BillUnpaidLastMonth { item, on, amount } => {
-            unpaid_last_month_sentence(names, *item, *on, *amount)
-        }
+        Caution::BillUnpaidLastMonth { item, on, amount } => names.unpaid(*item, *on, *amount),
         Caution::BillPaymentUnclear {
             item,
             on,
@@ -673,8 +666,13 @@ pub(super) fn caution_sentence(caution: &Caution, as_of: Date, names: &Names<'_>
             from, to, missing, ..
         } => cover_short_sentence(names, *from, *to, *missing),
         Caution::CoverNotNeeded { to, unused, .. } => cover_unused_sentence(names, *to, *unused),
+        Caution::BillUnpaid(bills) => matched_bills::unpaid(names, bills),
+        Caution::BillMatchingFailed(item) => matched_bills::not_matched(names, item),
+        Caution::BillClosedByAgent(bill) => matched_bills::closed_by_agent(names, bill),
     }
 }
+
+mod matched_bills;
 
 /// A cover of a bill, or of a budget longer than a month, no longer over by all it was given.
 fn cover_unused_sentence(names: &Names<'_>, target: PlannedItemId, unused: Money) -> String {

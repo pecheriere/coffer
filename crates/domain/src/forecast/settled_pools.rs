@@ -16,9 +16,9 @@ use jiff::civil::Date;
 
 use super::ForecastInput;
 use super::bill_matching::{Bill, Matching, Seen, match_bills};
+use super::old_rule::{MonthSpent, bills_looked_at};
 use super::reduction::{Occurrence, PoolKey, is_stored_budget, pool_key};
 use super::settled::is_settled;
-use super::todays_bills::{MonthSpent, bills_and_budgets};
 use crate::plan::CalendarMonth;
 
 /// The pools `matching` leaves in `in_month`, none lower than what its budgets would use with
@@ -35,7 +35,7 @@ pub(super) fn pools_settled(
     matching: &Matching,
     month_budgets: &[Occurrence],
     in_month: CalendarMonth,
-    (reducible_until, end_exclusive): (Date, Date),
+    end_exclusive: Date,
 ) -> (BTreeMap<PoolKey, i128>, BTreeSet<PoolKey>) {
     let mut pools = month.after(bills, matching);
     if bills.iter().all(|bill| bill.settled.is_none()) {
@@ -53,7 +53,7 @@ pub(super) fn pools_settled(
     for item in &mut clear.items {
         item.settled.clear();
     }
-    let (plain, _) = bills_and_budgets(&clear, reducible_until, end_exclusive);
+    let plain = bills_looked_at(&clear, end_exclusive);
     let unsettled = match_bills(&plain, &clear);
     let pools_unsettled = month.after(&plain, &unsettled);
     let bills_before = bills_need(&clear, in_month, &plain, &unsettled.seen);

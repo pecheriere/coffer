@@ -38,6 +38,7 @@ fn a_payment_pays_its_occurrence() {
                 difference: usd(50),
             }),
             before_history: false,
+            bill: None,
         }]
     );
 }

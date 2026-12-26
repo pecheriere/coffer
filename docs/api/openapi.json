@@ -19365,6 +19365,34 @@
           }
         }
       },
+      "BillClosedByWord": {
+        "type": "object",
+        "description": "A bill that an agent said is paid or skipped, and what no payment paid of it.",
+        "required": [
+          "item",
+          "on",
+          "said",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What no payment paid of it."
+          },
+          "item": {
+            "$ref": "#/components/schemas/LineSource"
+          },
+          "on": {
+            "type": "string",
+            "format": "date",
+            "description": "The day it was due."
+          },
+          "said": {
+            "$ref": "#/components/schemas/BillSaid",
+            "description": "Never `still_owed`, which closes nothing."
+          }
+        }
+      },
       "BillNameInput": {
         "type": "object",
         "description": "A name to give a bill.",
@@ -20378,6 +20406,13 @@
             "format": "date",
             "description": "The day it is worked out at: the household's today, or a past month's last day. A bill of\na past month may have been paid after it."
           },
+          "awaiting_balance": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptForBills"
+            },
+            "description": "What payments already paid of bills, all of one or a part, while their account's balance\ndoesn't show it: it is kept until a newer balance does. It is in none of `buckets` and\n`totals`. Not sent yet."
+          },
           "blockers": {
             "type": "array",
             "items": {
@@ -20390,7 +20425,7 @@
             "items": {
               "$ref": "#/components/schemas/Bucket"
             },
-            "description": "By tier (`must_pay`, `essentials`, `flexible`), then name, then item."
+            "description": "By tier (`must_pay`, `essentials`, `flexible`), then name, then item. One item may have\nseveral: one for each currency its bills of the month are in."
           },
           "cautions": {
             "type": "array",
@@ -20401,6 +20436,13 @@
           "current": {
             "type": "boolean",
             "description": "Whether `month` is the household's current one."
+          },
+          "earlier": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptForBills"
+            },
+            "description": "What is still kept for open bills of earlier months. It is in none of `buckets` and\n`totals`. Not sent yet."
           },
           "emergency_funds": {
             "type": [
@@ -21023,6 +21065,15 @@
             "$ref": "#/components/schemas/CautionBillHistoryMissing"
           },
           {
+            "$ref": "#/components/schemas/CautionBillUnpaid"
+          },
+          {
+            "$ref": "#/components/schemas/CautionBillMatchingFailed"
+          },
+          {
+            "$ref": "#/components/schemas/CautionBillClosedByAgent"
+          },
+          {
             "$ref": "#/components/schemas/CautionRefundBesidePaidBill"
           },
           {
@@ -21165,6 +21216,29 @@
           }
         }
       },
+      "CautionBillClosedByAgent": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BillClosedByWord",
+            "description": "In the last 30 days an agent said that this bill is paid or skipped, which payments alone\ndon't show: `amount` of it was seen paid by none, and no longer counts as needed.\n`undoBillAnswer` takes the word back. Not sent yet."
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bill_closed_by_agent"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "In the last 30 days an agent said that this bill is paid or skipped, which payments alone\ndon't show: `amount` of it was seen paid by none, and no longer counts as needed.\n`undoBillAnswer` takes the word back. Not sent yet."
+      },
       "CautionBillHistoryMissing": {
         "type": "object",
         "description": "Last month's bills or one-offs dated before the household's first transaction (`starts_on`,\nnull with none yet). Coffer can't tell whether they were paid, so they aren't treated as\nunpaid: `occurrences` of them, `amount` in all, are in none of the totals. This month's\nalways count.",
@@ -21181,6 +21255,13 @@
           },
           "currency": {
             "$ref": "#/components/schemas/Currency"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemBeforeHistory"
+            },
+            "description": "Each item these bills are of. Not sent yet."
           },
           "kind": {
             "type": "string",
@@ -21201,6 +21282,29 @@
             "format": "date"
           }
         }
+      },
+      "CautionBillMatchingFailed": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ItemNotMatched",
+            "description": "Coffer couldn't match an item's payments with its bills, or hasn't yet. Its open bills all\ncount as needed, however old, so the number shows less to invest than there may be. It tries\nagain by itself. Not sent yet."
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bill_matching_failed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Coffer couldn't match an item's payments with its bills, or hasn't yet. Its open bills all\ncount as needed, however old, so the number shows less to invest than there may be. It tries\nagain by itself. Not sent yet."
       },
       "CautionBillNotSeen": {
         "type": "object",
@@ -21267,6 +21371,29 @@
             "$ref": "#/components/schemas/Money"
           }
         }
+      },
+      "CautionBillUnpaid": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ItemUnpaid",
+            "description": "An item has open bills, the first of them at least 5 days old: neither payments nor anybody's\nword closed them. One for each item, whatever month they are of. Link the payment or say what\nbecame of them with `answerBills`. Not sent yet: a later version sends it in place of\n`bill_not_seen`, `bill_unpaid_last_month`, `last_month_loose_ends` and\n`bill_payment_unclear`."
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bill_unpaid"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An item has open bills, the first of them at least 5 days old: neither payments nor anybody's\nword closed them. One for each item, whatever month they are of. Link the payment or say what\nbecame of them with `answerBills`. Not sent yet: a later version sends it in place of\n`bill_not_seen`, `bill_unpaid_last_month`, `last_month_loose_ends` and\n`bill_payment_unclear`."
       },
       "CautionBillUnpaidLastMonth": {
         "type": "object",
@@ -23824,7 +23951,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemLine"
             },
-            "description": "Every item that adds to the window or has a payment to show, in input order."
+            "description": "Every item that adds to the window or has a payment to show, in input order. One item may have\nseveral rows: one for each version of its values or schedule, by `effective_from`, and one\nfor each currency its bills are in."
           },
           "months": {
             "type": "array",
@@ -25733,6 +25860,35 @@
           }
         }
       },
+      "ItemBeforeHistory": {
+        "type": "object",
+        "description": "One item's bills dated before the first day its bills count as owed, in the caution's currency.",
+        "required": [
+          "item",
+          "owed_from",
+          "occurrences",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What they come to in all."
+          },
+          "item": {
+            "$ref": "#/components/schemas/LineSource"
+          },
+          "occurrences": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "owed_from": {
+            "type": "string",
+            "format": "date",
+            "description": "The first day from which its bills count as owed."
+          }
+        }
+      },
       "ItemBillsView": {
         "type": "object",
         "description": "One planned item and the bills that a request was about, each as the list of bills shows it.",
@@ -25869,6 +26025,17 @@
               }
             ]
           },
+          "awaiting_balance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Money",
+                "description": "How much of `unpaid` was already paid, all of a bill or a part, by payments that their\naccount's balance doesn't show yet. That money is still in `cash_available`, so it is kept\nuntil a newer balance shows it gone. Not sent yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "category": {
             "oneOf": [
               {
@@ -25962,6 +26129,27 @@
           }
         }
       },
+      "ItemNotMatched": {
+        "type": "object",
+        "description": "An item whose payments aren't matched with its bills.",
+        "required": [
+          "item",
+          "since"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/LineSource"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Null when nobody can say since when, or when the first matching is still to come."
+          }
+        }
+      },
       "ItemPaidOutside": {
         "type": "object",
         "description": "That an item is paid where coffer can't see.",
@@ -25976,6 +26164,43 @@
           },
           "said_by": {
             "$ref": "#/components/schemas/BillSaidBy"
+          }
+        }
+      },
+      "ItemUnpaid": {
+        "type": "object",
+        "description": "The open bills of one item.",
+        "required": [
+          "item",
+          "dates",
+          "first_on",
+          "amounts",
+          "may_be_paid_by"
+        ],
+        "properties": {
+          "amounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnpaidBills"
+            },
+            "description": "One for each currency those dates are in."
+          },
+          "dates": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of its dates are open, those less than 5 days old included.",
+            "minimum": 0
+          },
+          "first_on": {
+            "type": "string",
+            "format": "date",
+            "description": "The first of them."
+          },
+          "item": {
+            "$ref": "#/components/schemas/LineSource"
+          },
+          "may_be_paid_by": {
+            "$ref": "#/components/schemas/UnpaidBillCandidates"
           }
         }
       },
@@ -26009,6 +26234,39 @@
               "$ref": "#/components/schemas/ItemByAgent"
             },
             "description": "As many as a page may have bills, the latest said first."
+          }
+        }
+      },
+      "KeptForBills": {
+        "type": "object",
+        "description": "Money kept for the bills that one item had in one month, in one currency, beside what the\nbuckets have left.",
+        "required": [
+          "item",
+          "name",
+          "tier",
+          "category",
+          "bills_of",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "bills_of": {
+            "$ref": "#/components/schemas/CalendarMonth",
+            "description": "The month the bills are dated in."
+          },
+          "category": {
+            "$ref": "#/components/schemas/CategoryId"
+          },
+          "item": {
+            "$ref": "#/components/schemas/PlannedItemId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/PlanTier"
           }
         }
       },
@@ -28439,6 +28697,68 @@
           }
         }
       },
+      "OccurrenceBill": {
+        "type": "object",
+        "description": "What became of one date of a bill or a one-off.",
+        "required": [
+          "state",
+          "approximate",
+          "paid",
+          "left",
+          "held",
+          "paid_with"
+        ],
+        "properties": {
+          "approximate": {
+            "type": "boolean",
+            "description": "Whether its amount is only about what will be paid, so that one payment pays it whole."
+          },
+          "held": {
+            "$ref": "#/components/schemas/Money",
+            "description": "How much of `left` still counts as needed, less what covers took of it: 0 for an open bill\nthat is no longer held. What is kept for a payment that the balance doesn't show yet isn't\nhere but in the line's `awaiting_balance`."
+          },
+          "left": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What is left to pay: 0 once it is paid or skipped."
+          },
+          "paid": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What its payments paid. It may be more than the occurrence's `amount`, or less when it is\npaid all the same: it is approximate, or somebody said so."
+          },
+          "paid_with": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OccurrencePaidWith"
+            },
+            "description": "Each payment that paid some of it. Empty for a `paid` one that no payment was seen for: it is\npaid where coffer can't see, or somebody said so."
+          },
+          "state": {
+            "$ref": "#/components/schemas/BillStatus"
+          }
+        }
+      },
+      "OccurrencePaidWith": {
+        "type": "object",
+        "description": "A payment, and how much of one bill it paid.",
+        "required": [
+          "transaction",
+          "posted_on",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What it paid of this bill, a positive amount: the rest of it may have paid another."
+          },
+          "posted_on": {
+            "type": "string",
+            "format": "date"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/TransactionId"
+          }
+        }
+      },
       "OccurrencePayment": {
         "type": "object",
         "description": "One occurrence of a bill and the transaction that paid it, or of planned income and the deposit\nit arrived as.",
@@ -28455,6 +28775,17 @@
           "before_history": {
             "type": "boolean",
             "description": "Dated last month, before the household's first transaction, so there is no evidence either\nway: it takes no payment and isn't treated as unpaid."
+          },
+          "bill": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OccurrenceBill",
+                "description": "What became of a bill or a one-off. Income has none, nor has an occurrence with\n`before_history`, since nobody can say. Not sent yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "on": {
             "type": "string",
@@ -31078,6 +31409,14 @@
               }
             ]
           },
+          "dates": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "The days of `occurrences`. Not sent yet."
+          },
           "item_type": {
             "$ref": "#/components/schemas/PlanItemType"
           },
@@ -32703,6 +33042,52 @@
           }
         ],
         "description": "The transaction an un-merge made for the record."
+      },
+      "UnpaidBillCandidates": {
+        "type": "object",
+        "description": "The payments that may be an item's open bills', though they are linked to no bill, or only in\npart. `listBills` says why coffer didn't link each.",
+        "required": [
+          "shown",
+          "others"
+        ],
+        "properties": {
+          "others": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many others may be their own, or are filed in their category at another amount.",
+            "minimum": 0
+          },
+          "shown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransactionId"
+            },
+            "description": "The 5 closest in amount, the closest first."
+          }
+        }
+      },
+      "UnpaidBills": {
+        "type": "object",
+        "description": "What the open dates of one item come to, in one currency.",
+        "required": [
+          "left",
+          "held",
+          "no_longer_held"
+        ],
+        "properties": {
+          "held": {
+            "$ref": "#/components/schemas/Money",
+            "description": "How much of `left` still counts as needed."
+          },
+          "left": {
+            "$ref": "#/components/schemas/Money",
+            "description": "What is left to pay of them. What covers took of the dates still held is in here, and in\nneither `held` nor `no_longer_held`."
+          },
+          "no_longer_held": {
+            "$ref": "#/components/schemas/Money",
+            "description": "How much of `left` is of dates too old to be held, so it no longer counts as needed."
+          }
+        }
       },
       "ViewedBillPage": {
         "anyOf": [

@@ -3,8 +3,8 @@
 //! its own.
 //!
 //! A recurring bill or a one-off counts in full until it is paid, or until its date passes unpaid.
-//! What became of each is read from [`Bills`], which [`todays_bills`] builds: nothing here matches
-//! a payment. A payment may come up to
+//! What became of each is read from [`Bills`], which the [`old_rule`] builds or the input hands in,
+//! as its [`BillsSource`] says: nothing here matches a payment. A payment may come up to
 //! [`BILL_EARLY_PAYMENT_DAYS`](super::BILL_EARLY_PAYMENT_DAYS) before the date (spec §10.8): from
 //! the day it posts the occurrence needs nothing, whether it is dated `as_of` or within that week
 //! after, since the money has already left the balance. One past its date, back through last month,
@@ -29,19 +29,20 @@
 //! [Covers](super::covers) come last. They move what the plan sets aside and none of the above.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use jiff::Span;
 use jiff::civil::Date;
 
-use super::bill_matching::{Bill, Matching};
 use super::bills_paid::paid_by;
 use super::buckets::is_long_budget;
 use super::covers::{CoverMoves, Moves};
 use super::months::MonthsRecord;
-use super::todays_bills::{self, TodaysBills, budgets_of};
+use super::old_rule::budgets_of;
 use super::types::{
-    Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment,
+    BillsSource, Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment,
 };
-use super::{income_arrived, money};
+use super::{income_arrived, money, old_rule};
 use crate::bills::{self, BillState, Bills};
 use crate::ids::CategoryId;
 use crate::money::{Currency, Money};
@@ -176,16 +177,8 @@ pub(super) struct Reduction {
     /// The pools where a bill settled as paid decided how much of the spending is the budget's,
     /// because no transaction says what paid it.
     pub(super) assumed: BTreeSet<PoolKey>,
-    /// What became of each bill, and what bills took off budgets.
-    pub(super) answers: Bills,
-    /// The occurrences that could take a payment, by date and then input order. Only the record of
-    /// the months before reads them, which goes by the same matching.
-    pub(super) bills: Vec<Bill>,
-    /// What the transactions say of `bills`.
-    pub(super) matching: Matching,
-    /// What each category and currency spent this month.
-    pub(super) spent: BTreeMap<PoolKey, i128>,
-    /// What bills left of `spent` to the budgets. Below 0 there is nothing left.
+    /// What bills left to the budgets of what each category and currency spent this month. Below 0
+    /// there is nothing left.
     pub(super) left_to_budgets: BTreeMap<PoolKey, i128>,
 }
 
@@ -262,26 +255,15 @@ pub(super) fn reduce_with(
     closed: Option<&MonthsRecord>,
 ) -> Result<Reduction, ForecastError> {
     let in_month = CalendarMonth::of(input.as_of).map_err(|_| ForecastError::OutOfRange)?;
-    let spent = closed.map_or_else(
-        || {
-            let mut spent: BTreeMap<PoolKey, i128> = BTreeMap::new();
-            for row in &input.category_spent {
-                *spent.entry((row.category, row.currency)).or_default() +=
-                    i128::from(row.spent_minor);
-            }
-            spent
-        },
-        |record| record.spent_in(in_month),
-    );
-    let TodaysBills {
-        answers,
-        looked_at,
-        matching,
-        month_budgets,
-        refund_cautions,
-    } = todays_bills::read(input, end_exclusive, spent_through, &spent, closed)?;
-    #[cfg(test)]
-    let answers = super::tests::by_hand::instead_of(answers);
+    let spent = spent_by_pool(input, in_month, closed);
+    let month_budgets = month_budgets(input, end_exclusive);
+    let (answers, refund_cautions) = match &input.bills {
+        BillsSource::OldRule => {
+            let read = old_rule::read(input, end_exclusive, spent_through, closed)?;
+            (Arc::new(read.answers), read.refund_cautions)
+        }
+        BillsSource::HandedIn(bills) => (Arc::clone(bills), Vec::new()),
+    };
 
     let (mut by_item, kept) = with_bills(input, &answers);
     let Outcome {
@@ -300,6 +282,7 @@ pub(super) fn reduce_with(
             currency,
             occurrences,
             amount: money(amount, currency)?,
+            items: Vec::new(),
         });
     }
     spending_sensitive_currencies.extend(month_budgets.iter().map(|one| one.key.1));
@@ -333,12 +316,44 @@ pub(super) fn reduce_with(
         last_month_unpaid_currencies,
         spending_sensitive_currencies,
         assumed,
-        answers,
-        bills: looked_at,
-        matching,
-        spent,
         left_to_budgets,
     })
+}
+
+/// What each category and currency spent in `month`, that of `input.as_of`: what `closed` says when
+/// it is over.
+pub(super) fn spent_by_pool(
+    input: &ForecastInput,
+    month: CalendarMonth,
+    closed: Option<&MonthsRecord>,
+) -> BTreeMap<PoolKey, i128> {
+    if let Some(record) = closed {
+        return record.spent_in(month);
+    }
+    let mut spent: BTreeMap<PoolKey, i128> = BTreeMap::new();
+    for row in &input.category_spent {
+        *spent.entry((row.category, row.currency)).or_default() += i128::from(row.spent_minor);
+    }
+    spent
+}
+
+/// The first day after those of `as_of`'s month that a window up to `end_exclusive` holds.
+pub(super) fn month_budgets_until(as_of: Date, end_exclusive: Date) -> Date {
+    let next_month = as_of.first_of_month().checked_add(Span::new().months(1));
+    next_month.map_or(end_exclusive, |next_month| next_month.min(end_exclusive))
+}
+
+/// The occurrences of the budgets in `input.as_of`'s month, those before `as_of` too.
+pub(super) fn month_budgets(input: &ForecastInput, end_exclusive: Date) -> Vec<Occurrence> {
+    let from = input.as_of.first_of_month();
+    let until = month_budgets_until(input.as_of, end_exclusive);
+    let items = input.items.iter().enumerate();
+    let budgets = items.filter(|(_, item)| is_stored_budget(item));
+    let of_each = budgets.filter_map(|(index, item)| {
+        let dates = item.occurrences(from, until);
+        Some(occurrences(dates, index, item, pool_key(item)?))
+    });
+    of_each.flatten().collect()
 }
 
 impl Reduction {
@@ -506,6 +521,7 @@ fn record(
         amount,
         paid_by: paid_by(bill)?,
         before_history,
+        bill: None,
     });
     if before_history {
         let (occurrences, total) = outcome.missing_history.entry(currency).or_default();

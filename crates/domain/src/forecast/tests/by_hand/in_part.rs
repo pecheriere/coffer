@@ -5,8 +5,8 @@
 use jiff::civil::{Date, date};
 
 use super::super::{budget, cash, eur, every, monthly, one_off, stored, usd};
-use super::{Answers, BY_HAND, DEC_10, FEB_10, JAN_10, NOV_10, bill, id, planning, rent};
-use crate::bills::{Bill, Bills, ClosedBy, TakenFromBudgets};
+use super::{Answers, DEC_10, FEB_10, JAN_10, NOV_10, bill, handed_in, id, planning, rent};
+use crate::bills::{Bill, ClosedBy};
 use crate::forecast::lines::still_needed;
 use crate::forecast::reduction::reduce;
 use crate::forecast::{CoverInput, Forecast, ForecastInput, ItemInput, ItemLine, compute_coming};
@@ -124,14 +124,18 @@ fn a_part_payment_for_next_month_raises_no_free_money_of_this_one() {
     }
 }
 
+fn by_hand(input: &ForecastInput, bills: Vec<Bill>) -> ForecastInput {
+    ForecastInput {
+        bills: handed_in(bills),
+        ..input.clone()
+    }
+}
+
 /// What the first item of `input` needs up to `until`: all its dates cost, what was paid of them,
 /// what covers moved and what is needed.
 fn window(input: &ForecastInput, bills: Vec<Bill>, until: Date) -> [i128; 4] {
-    let bills = Bills::by_todays_rules(bills, TakenFromBudgets::default());
-    BY_HAND.set(Some(bills));
-    let reduction = reduce(input, until, input.as_of);
-    BY_HAND.set(None);
-    let reduction = reduction.unwrap();
+    let input = &by_hand(input, bills);
+    let reduction = reduce(input, until, input.as_of).unwrap();
     let need = still_needed(&input.items[0], &reduction.by_item[0], input.as_of, until).unwrap();
     [need.gross, need.reduced_by, need.covered, need.needed]
 }
@@ -145,10 +149,7 @@ fn a_part_payment_of_a_bill_after_the_window_changes_nothing() {
     let feb_2 = date(2027, 2, 2);
     assert_eq!(window(&input, bills.clone(), feb_2), [1_000, 300, 0, 700]);
 
-    let by_hand = Bills::by_todays_rules(bills, TakenFromBudgets::default());
-    BY_HAND.set(Some(by_hand));
-    let coming = compute_coming(&input, date(2027, 1, 31));
-    BY_HAND.set(None);
+    let coming = compute_coming(&by_hand(&input, bills), date(2027, 1, 31));
     assert_eq!(coming.unwrap().dates, []);
 }
 

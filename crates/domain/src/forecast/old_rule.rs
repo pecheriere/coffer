@@ -1,12 +1,23 @@
-//! The one builder of [`Bills`] by today's rules (spec §8.9 R9a to R9c): what the transactions and
-//! people's settlements say of each bill on one day, and what bills take off budgets. Everything
-//! else in the forecast reads the [`Bills`] and matches nothing.
+//! The old rule of what paid each bill (spec §8.9 R9a to R9c), whose one entry is [`read`]: it
+//! matches the transactions and people's settlements anew each time it is asked, and answers
+//! [`Bills`] and what they take off budgets. Nothing else in the forecast matches a payment.
 //!
 //! For a day whose month isn't over, payments are matched by
-//! [`bill_matching`](super::bill_matching). For the last day of a closed month, the record of
-//! [`months`](super::months) says what they paid. Step 9 of the bill matching design
-//! (`docs/superpowers/specs/2026-12-23-coffer-bill-matching-design.md`) puts links and answers in
-//! the place of both.
+//! [`bill_matching`](super::bill_matching), and once more with nothing settled by
+//! [`settled_pools`](super::settled_pools). For the last day of a closed month, the record of
+//! [`months`](super::months) says what they paid.
+//!
+//! Two call it:
+//!
+//! - [`reduction`](super::reduction), for whoever reads bills, only while the input's
+//!   [`BillsSource`](super::BillsSource) says so. Step 9 of the bill matching design
+//!   (`docs/superpowers/specs/2026-12-23-coffer-bill-matching-design.md`) puts the stored links and
+//!   answers in its place there.
+//! - [`months`](super::months), for today's month, whatever that source says. Its record is what
+//!   [`budget_openings`](super::budget_openings) reads, and 0.5.0 showed each budget by this rule,
+//!   so what one had left when a household upgraded is worked out by it, once.
+//!
+//! The second is why this stays after step 9: for as long as a household may upgrade from 0.5.0.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -19,7 +30,9 @@ use super::bill_matching::{
 };
 use super::money;
 use super::months::MonthsRecord;
-use super::reduction::{Occurrence, PoolKey, is_bill, is_stored_budget, occurrences, pool_key};
+use super::reduction::{
+    PoolKey, is_bill, is_stored_budget, month_budgets, month_budgets_until, pool_key, spent_by_pool,
+};
 use super::settled::settlement_of;
 use super::settled_pools::pools_settled;
 use super::types::{
@@ -33,52 +46,46 @@ use crate::ids::PlannedItemId;
 use crate::money::Money;
 use crate::plan::{CalendarMonth, SettlementKind};
 
-/// The answer, and what the rules worked it out from.
-pub(super) struct TodaysBills {
+/// The answer, and what the rule worked it out from.
+pub(super) struct OldRule {
     pub(super) answers: Bills,
     /// The occurrences that could take a payment, by date and then input order.
     pub(super) looked_at: Vec<Bill>,
     /// What the transactions say of `looked_at`.
     pub(super) matching: Matching,
-    /// The occurrences of this month's budgets.
-    pub(super) month_budgets: Vec<Occurrence>,
     /// What to say of refunds that undid no charge, beside a bill paid in their category.
     pub(super) refund_cautions: Vec<Caution>,
 }
 
 /// The bills of `input` at `as_of`, over a window up to `end_exclusive`, or with `closed` those of
-/// the closed month whose last day it is. `spent` is what `as_of`'s month spent through the day
+/// the closed month whose last day it is. What `as_of`'s month spent is through the day
 /// `spent_through`.
 pub(super) fn read(
     input: &ForecastInput,
     end_exclusive: Date,
     spent_through: Date,
-    spent: &BTreeMap<PoolKey, i128>,
     closed: Option<&MonthsRecord>,
-) -> Result<TodaysBills, ForecastError> {
+) -> Result<OldRule, ForecastError> {
     let month_start = input.as_of.first_of_month();
     let in_month = CalendarMonth::of(month_start).map_err(|_| ForecastError::OutOfRange)?;
-    let reducible_until = month_start
-        .checked_add(Span::new().months(1))
-        .map_or(end_exclusive, |next_month| next_month.min(end_exclusive));
 
-    let (looked_at, month_budgets) = bills_and_budgets(input, reducible_until, end_exclusive);
+    let looked_at = bills_looked_at(input, end_exclusive);
     let (rows, matching, taken) = match closed {
         None => {
             let matching = match_bills(&looked_at, input);
             let month = MonthSpent {
-                spent,
+                spent: &spent_by_pool(input, in_month, None),
                 days: month_start..=spent_through,
                 input,
             };
-            let until = (reducible_until, end_exclusive);
+            let budgets = month_budgets(input, end_exclusive);
             let pools = pools_settled(
                 &month,
                 &looked_at,
                 &matching,
-                &month_budgets,
+                &budgets,
                 in_month,
-                until,
+                end_exclusive,
             );
             let taken = month.taken(in_month, &matching, &pools);
             (&input.spent_transactions, matching, taken)
@@ -107,12 +114,11 @@ pub(super) fn read(
     let mut said: Vec<bills::Bill> = settled.chain(unsettled).collect();
     let to_come = to_come_before_the_last(input, &said);
     said.extend(to_come);
-    Ok(TodaysBills {
+    Ok(OldRule {
         answers: Bills::by_todays_rules(said, taken),
         refund_cautions: refund_cautions(rows, &looked_at, &matching)?,
         looked_at,
         matching,
-        month_budgets,
     })
 }
 
@@ -245,14 +251,10 @@ fn unsettled(
     }
 }
 
-/// The occurrences that could take a payment, by date and then input order, and those of the
-/// budgets from the start of `input.as_of`'s month up to `reducible_until`.
-pub(super) fn bills_and_budgets(
-    input: &ForecastInput,
-    reducible_until: Date,
-    end_exclusive: Date,
-) -> (Vec<Bill>, Vec<Occurrence>) {
+/// The occurrences that could take a payment, by date and then input order.
+pub(super) fn bills_looked_at(input: &ForecastInput, end_exclusive: Date) -> Vec<Bill> {
     let month_start = input.as_of.first_of_month();
+    let month_until = month_budgets_until(input.as_of, end_exclusive);
     let looked_at_from = bills_looked_at_from(input.as_of);
     let through_as_of = input.as_of.tomorrow().unwrap_or(Date::MAX);
     // The last day a payment already made may be for, exclusive. It may cross into next month.
@@ -261,46 +263,38 @@ pub(super) fn bills_and_budgets(
         .checked_add(Span::new().days(BILL_EARLY_PAYMENT_DAYS + 1))
         .map_or(end_exclusive, |day| day.min(end_exclusive));
     let mut bills = Vec::new();
-    let mut month_budgets = Vec::new();
     for (index, item) in input.items.iter().enumerate() {
-        let Some(key) = pool_key(item) else {
+        let Some(key) = pool_key(item).filter(|_| !is_stored_budget(item)) else {
             continue;
         };
-        let amount = i128::from(item.amount.minor_units);
-        if is_stored_budget(item) {
-            let dates = item.occurrences(month_start, reducible_until);
-            month_budgets.extend(occurrences(dates, index, item, key));
-        } else {
-            // A goal has no occurrences, so this is recurring bills and one-offs. One dated
-            // `as_of`, or within the week after, may be what a payment already made paid, so it
-            // can take a transaction, but it has not passed, so it owes no gap. One settled as
-            // paid later this month, or in that week, was paid, so it has a claim on what was
-            // spent too.
-            let bill = |on| Bill {
-                on,
-                index,
-                key,
-                amount,
-                settled: settlement_of(item, on),
-                // Last month's only: this month's is what a balance-only household still has to
-                // answer for, with a caution and a way to settle it.
-                before_history: on < month_start
-                    && input.earliest_transaction.is_none_or(|first| on < first),
-            };
-            let dates = item.occurrences(looked_at_from, through_as_of);
-            bills.extend(dates.into_iter().map(bill));
-            // A settled one in the early window counts even in next month: a payment already
-            // made may be how it was paid.
-            let later = item.occurrences(through_as_of, reducible_until.max(early_until));
-            bills.extend(later.into_iter().map(bill).filter(|one| match one.settled {
-                Some(SettlementKind::Paid) => true,
-                Some(SettlementKind::Skipped) => false,
-                None => one.on < early_until,
-            }));
-        }
+        // A goal has no occurrences, so this is recurring bills and one-offs. One dated `as_of`,
+        // or within the week after, may be what a payment already made paid, so it can take a
+        // transaction, but it has not passed, so it owes no gap. One settled as paid later this
+        // month, or in that week, was paid, so it has a claim on what was spent too.
+        let bill = |on| Bill {
+            on,
+            index,
+            key,
+            amount: i128::from(item.amount.minor_units),
+            settled: settlement_of(item, on),
+            // Last month's only: this month's is what a balance-only household still has to
+            // answer for, with a caution and a way to settle it.
+            before_history: on < month_start
+                && input.earliest_transaction.is_none_or(|first| on < first),
+        };
+        let dates = item.occurrences(looked_at_from, through_as_of);
+        bills.extend(dates.into_iter().map(bill));
+        // A settled one in the early window counts even in next month: a payment already made
+        // may be how it was paid.
+        let later = item.occurrences(through_as_of, month_until.max(early_until));
+        bills.extend(later.into_iter().map(bill).filter(|one| match one.settled {
+            Some(SettlementKind::Paid) => true,
+            Some(SettlementKind::Skipped) => false,
+            None => one.on < early_until,
+        }));
     }
     bills.sort_by_key(|bill| (bill.on, bill.index));
-    (bills, month_budgets)
+    bills
 }
 
 /// The month's spending per category and currency, and the days it was posted on.

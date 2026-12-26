@@ -162,6 +162,8 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
         status,
         blockers,
         cautions,
+        earlier: Vec::new(),
+        awaiting_balance: Vec::new(),
     })
 }
 

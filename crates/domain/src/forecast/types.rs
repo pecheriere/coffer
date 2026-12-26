@@ -6,12 +6,14 @@
 //! shortfall.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::civil::Date;
 use serde::Serialize;
 
 use super::{CoverInput, MonthsRecord};
 use crate::accounts::{BelongsTo, LiquidityClass};
+use crate::bills::Bills;
 use crate::fx::RateBook;
 use crate::ids::{
     AccountId, CategoryId, ConnectionId, PlannedItemId, ProviderAccountId, TransactionId,
@@ -24,13 +26,32 @@ use crate::plan::{
 };
 use crate::transfer_rate::CrossCurrencyLink;
 
+mod bills;
 mod doubts;
 
+pub use bills::{
+    BillClosedByWord, ItemBeforeHistory, ItemNotMatched, ItemUnpaid, KeptForBills, OccurrenceBill,
+    OccurrencePaidWith, UnpaidBillCandidates, UnpaidBills,
+};
 pub use doubts::{Blocker, Caution};
+
+/// Where whoever reads what became of the bills takes that from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BillsSource {
+    /// The old rule, which matches [`ForecastInput::spent_transactions`] to the bills on each read.
+    OldRule,
+    /// These, as they are, with what they take off budgets: nothing is matched, so no refund is said
+    /// to be [beside a paid bill](Caution::RefundBesidePaidBill). The server hands in none before
+    /// step 9 of the bill matching design.
+    HandedIn(Arc<Bills>),
+}
 
 /// Everything one forecast reads, gathered by the caller at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForecastInput {
+    /// What became of the bills in `items`. It changes nothing in a
+    /// [record of months](super::record_months), nor for planned income.
+    pub bills: BillsSource,
     /// The household's day.
     pub today: Date,
     /// The first day of the window.
@@ -336,7 +357,9 @@ pub struct Forecast {
     pub totals: Vec<CurrencyTotals>,
     /// Every account, with whether it counted.
     pub accounts: Vec<AccountLine>,
-    /// Every item that adds to the window or has a payment to show, in input order.
+    /// Every item that adds to the window or has a payment to show, in input order. One item may have
+    /// several rows: one for each version of its values or schedule, by `effective_from`, and one
+    /// for each currency its bills are in.
     pub items: Vec<ItemLine>,
     /// One bucket per calendar month the window touches.
     pub months: Vec<MonthBucket>,
@@ -487,11 +510,16 @@ pub struct ItemLine {
     /// by date, and the deposit in `paid_by`. The money is in the cash available, so they count
     /// nowhere else. Empty for anything else.
     pub payments: Vec<OccurrencePayment>,
+    /// How much of `unpaid` was already paid, all of a bill or a part, by payments that their
+    /// account's balance doesn't show yet. That money is still in `cash_available`, so it is kept
+    /// until a newer balance shows it gone. Not sent yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaiting_balance: Option<Money>,
 }
 
 /// One occurrence of a bill and the transaction that paid it, or of planned income and the deposit
 /// it arrived as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct OccurrencePayment {
     pub on: Date,
@@ -503,6 +531,10 @@ pub struct OccurrencePayment {
     /// Dated last month, before the household's first transaction, so there is no evidence either
     /// way: it takes no payment and isn't treated as unpaid.
     pub before_history: bool,
+    /// What became of a bill or a one-off. Income has none, nor has an occurrence with
+    /// `before_history`, since nobody can say. Not sent yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bill: Option<OccurrenceBill>,
 }
 
 /// The transaction matched to an occurrence. If it is wrong, settling the occurrence's month
@@ -540,6 +572,9 @@ pub struct SettledLine {
     /// The whole amount of `occurrences`. A bill spending had already covered wasn't in
     /// the number, so the number may differ by less than this.
     pub amount: Money,
+    /// The days of `occurrences`. Not sent yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<Date>,
 }
 
 /// A budget that spending reduced where a bill settled as paid shares its category, and nothing

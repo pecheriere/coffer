@@ -39,8 +39,10 @@ fn reading(world: &World, today: Date) -> Reading {
     let input = world.forecast(today, today);
     let until = months_after(today, input.horizon_months);
     let reduction = reduce(&input, until, today.last_of_month()).unwrap();
-    let matching = &reduction.matching;
-    let bills = reduction.bills.iter().zip(&matching.seen).enumerate();
+    let last_day = today.last_of_month();
+    let by_rule = crate::forecast::old_rule::read(&input, until, last_day, None).unwrap();
+    let matching = &by_rule.matching;
+    let bills = by_rule.looked_at.iter().zip(&matching.seen).enumerate();
     let took = bills.filter_map(|(position, (bill, seen))| {
         let at = match *seen {
             Seen::Paid(at, _) => at,

@@ -8,11 +8,12 @@ use jiff::civil::{Date, date};
 use super::super::{
     AS_OF, budget, cash, eur, every, goal, household, monthly, one_off, paid_on, stored, usd,
 };
-use super::{Answers, BY_HAND, DEC_10, NOV_10, bill, id, planning, rent};
+use super::{Answers, DEC_10, NOV_10, bill, id, planning, rent};
 use crate::bills::{Bill, BillItem, Bills, BillsInput, ClosedBy, DueDate};
 use crate::forecast::{
-    Buckets, BucketsInput, Caution, CoverInput, ForecastInput, ForecastStatus, ItemInput,
-    LookEntry, MonthsInput, RefundsUndo, SpentTransaction, compute_buckets, record_months,
+    BillsSource, Buckets, BucketsInput, Caution, CoverInput, ForecastInput, ForecastStatus,
+    ItemInput, LookEntry, MonthsInput, RefundsUndo, SpentTransaction, compute_buckets,
+    record_months,
 };
 use crate::ids::{AccountId, CategoryId, CoverId};
 use crate::money::Money;
@@ -282,9 +283,10 @@ fn october(items: Vec<ItemInput>, rows: Vec<SpentTransaction>, bills: Option<Bil
         this_month: Some(now.clone()),
     })
     .unwrap();
-    BY_HAND.set(bills);
+    let handed_in = |bills| BillsSource::HandedIn(std::sync::Arc::new(bills));
     let buckets = compute_buckets(&BucketsInput {
         forecast: ForecastInput {
+            bills: bills.map_or(BillsSource::OldRule, handed_in),
             as_of: OCT_31,
             ..now
         },
@@ -293,7 +295,6 @@ fn october(items: Vec<ItemInput>, rows: Vec<SpentTransaction>, bills: Option<Bil
         free_money: None,
         closed_since: BTreeSet::new(),
     });
-    BY_HAND.set(None);
     buckets.unwrap()
 }
 

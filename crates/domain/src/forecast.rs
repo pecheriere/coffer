@@ -27,14 +27,16 @@ mod item_input;
 mod lines;
 mod months;
 mod needs_a_look;
+mod old_rule;
 mod openings;
 mod projection;
 mod reduction;
 mod settled;
 mod settled_budgets;
 mod settled_pools;
-mod todays_bills;
 mod types;
+
+pub use types::BillsSource;
 
 pub use bill_matching::{
     BILL_AMOUNT_TOLERANCE_PERCENT, BILL_EARLY_PAYMENT_DAYS, BILL_LOOK_BACK_MONTHS,
@@ -61,12 +63,13 @@ pub use projection::{
     compute_cash_projection,
 };
 pub use types::{
-    AccountInput, AccountLine, BalanceInput, Blocker, CategorySpent, Caution, CurrencyTotals,
-    FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError, ForecastInput,
-    ForecastStatus, GoalLine, HintEffect, ItemInput, ItemLine, LineSource, LooseEnds, MonthBucket,
-    MonthCurrency, MonthItem, NewerSpending, NotCountedReason, OccurrencePayment, PaidBy,
-    ReceivedTransaction, RuleFiledTransfers, SettledBudget, SettledLine, SpentTransaction,
-    UnboundAccount,
+    AccountInput, AccountLine, BalanceInput, BillClosedByWord, Blocker, CategorySpent, Caution,
+    CurrencyTotals, FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError,
+    ForecastInput, ForecastStatus, GoalLine, HintEffect, ItemBeforeHistory, ItemInput, ItemLine,
+    ItemNotMatched, ItemUnpaid, KeptForBills, LineSource, LooseEnds, MonthBucket, MonthCurrency,
+    MonthItem, NewerSpending, NotCountedReason, OccurrenceBill, OccurrencePaidWith,
+    OccurrencePayment, PaidBy, ReceivedTransaction, RuleFiledTransfers, SettledBudget, SettledLine,
+    SpentTransaction, UnboundAccount, UnpaidBillCandidates, UnpaidBills,
 };
 
 /// Computes the forecast for `input`, which the caller has validated.

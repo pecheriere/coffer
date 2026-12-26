@@ -86,7 +86,8 @@ proptest! {
             .collect();
         input.spent_transactions.extend(posted_later);
 
-        let reduction = reduced(&input);
-        prop_assert_eq!(reduction.left_to_budgets, reduction.spent);
+        let month = CalendarMonth::of(as_of).unwrap();
+        let spent = crate::forecast::reduction::spent_by_pool(&input, month, None);
+        prop_assert_eq!(reduced(&input).left_to_budgets, spent);
     }
 }

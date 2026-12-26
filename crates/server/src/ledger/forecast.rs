@@ -434,11 +434,9 @@ pub(super) fn input(
         .iter()
         .map(|(account, _)| (account.id, account.currency))
         .collect();
-    let removed: BTreeSet<ConnectionId> = connections
-        .iter()
-        .filter(|connection| connection.status == ConnectionStatus::Removed)
-        .map(|connection| connection.id)
-        .collect();
+    let removed = connections.iter();
+    let removed = removed.filter(|connection| connection.status == ConnectionStatus::Removed);
+    let removed: BTreeSet<ConnectionId> = removed.map(|connection| connection.id).collect();
     let feeds = feed_alerts(connections, &provider_accounts);
     let (mut problems, unbound) = provider_view(provider_accounts, &currencies, &removed);
     let spent_by_goal = by_goal(goal_spent);
@@ -446,6 +444,7 @@ pub(super) fn input(
     let both_sides: BTreeSet<_> = goals_linked_both_sides.into_iter().collect();
     let mut settled = settled_months(&settlements);
     ForecastInput {
+        bills: coffer_domain::forecast::BillsSource::OldRule,
         today,
         as_of,
         horizon_months: chosen.default_horizon_months,

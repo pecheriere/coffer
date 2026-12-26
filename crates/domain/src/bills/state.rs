@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
 
 use super::HELD_DAYS;
 use super::asked::Asked;
@@ -17,9 +18,14 @@ use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::money::Money;
 use crate::plan::SettlementKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What became of a bill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(as = BillStatus))]
+#[serde(rename_all = "snake_case")]
 pub enum BillState {
+    /// Its date is still to come, and nothing closed it yet.
     ToCome,
+    /// Its date came, and neither payments nor anybody's word closed it.
     Open,
     Paid,
     Skipped,

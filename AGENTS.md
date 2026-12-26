@@ -36,7 +36,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   `settled_pools.rs` says what a settled bill leaves its category's budgets, and `projection.rs` the cash
   projection, day by day over 3 months with its low point and, in `projection/causes.rs`, what caused it, so the three can't disagree;
   `coming.rs` lists the dates those lines count and the late ones, one by one, with the goals due, and works out none itself;
-  `todays_bills.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
+  `old_rule.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
   what became of a bill reads, `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
   income already arrived and which may have (spec R9d),
   `months.rs` keeps the one record of closed months (spec R9c) that past buckets, long budgets and
@@ -54,7 +54,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   two currencies against a rate, which changes no amount; `net_worth`, the daily values, the
   periods, the report and, in `net_worth/change.rs`, why it moved between two days (`change/stay.rs` which balances of an account are compared,
   `change/links.rs` what each side of a link means, `change/pieces.rs` one account's change in pieces that add up in its own currency); `bills`, which payment paid which bill by links and answers
-  (`docs/superpowers/specs/2026-12-23-coffer-bill-matching-design.md`), whose `Bills` the forecast's readers read, still built by today's rules (`forecast/todays_bills.rs`)
+  (`docs/superpowers/specs/2026-12-23-coffer-bill-matching-design.md`), whose `Bills` the forecast's readers read, still built by today's rules (`forecast/old_rule.rs`)
   until step 9 of the design: `types.rs`
   what it is given, `names.rs` a biller's name and which payments it fits, `book.rs` what is paid of
   each bill and whether it is closed, `matching.rs` with `judge_payments`, the only place that links a

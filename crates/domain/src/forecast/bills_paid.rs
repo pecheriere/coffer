@@ -11,8 +11,8 @@ use jiff::civil::Date;
 
 use super::reduction::{ItemAdjustment, is_bill};
 use super::{
-    CategorySpent, CoverInput, ForecastError, ForecastInput, ItemInput, PaidBy, SpentTransaction,
-    money,
+    BillsSource, CategorySpent, CoverInput, ForecastError, ForecastInput, ItemInput, PaidBy,
+    SpentTransaction, money,
 };
 use crate::bills::{self, BillState, ClosedBy, PaidWith};
 use crate::fx::RateBook;
@@ -56,6 +56,8 @@ impl ForecastInput {
             stale_after_days: 0,
             accounts: Vec::new(),
             items,
+            // Not read here: a record of months goes by the old rule, whatever this says.
+            bills: BillsSource::OldRule,
             category_spent,
             spent_transactions,
             received_transactions: Vec::new(),

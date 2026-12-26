@@ -561,6 +561,10 @@ window does not cover whole. Reading a month's `lines`:
   already spent against them, and the first month holds everything that built
   up before it. It is not what the schedule alone would set aside.
 
+One item may have several lines in `items`: one for each version of it, by `effective_from`, and one
+for each currency its bills are in, as when a bill was paid before its amount changed currency. A
+month's [buckets](#buckets) have one for each currency too. Never look an item up by its id alone.
+
 `payments` on a stored recurring bill's or one-off's line says which transaction paid
 which occurrence: one entry per occurrence from the first of last month up to and
 including `as_of`, and one for each later occurrence a payment already paid, by date,
@@ -835,6 +839,17 @@ and the fields shown:
 | `spending_newer_than_balance` (`currency`, `total`, `pending`) | Money went out that a balance may not show yet. | See below. |
 | `income_due_soon` (`item`, `name`, `on`, `amount`) | From the cash projection, and a forecast with `include_income` on: planned income that [no deposit was matched to](#income-that-already-arrived), so it still counts, on `on`: each date within 7 days after `as_of` (with a later `as_of`, only up to 7 days after today), and a later one when a deposit no date took may be it. If it already came, it counts twice. | Look in `GET /transactions` for a deposit posted more than 7 days before `on`, or one filed under another category or none, paid in parts, more than 10% below `amount`, marked as a possible duplicate, pending, or newer than its account's balance. Where balances are typed by hand, ask. If it is in the balance, say that the number is too high by `amount` from `on`, and that the low point may be too; filing a whole deposit under the item's category fixes it. |
 | `cash_dips_below_emergency_fund` (`month`, `currency`, `projected_cash`) | With `include_income` on, the first month whose cash at its end is below that currency's emergency fund. A later inflow cannot pay an earlier bill. | Report the month. The surplus nets all the income against all the outflows, and is optimistic. |
+
+**Not sent yet.** `openapi.json` already has what a later version will say of bills, so that a client can be
+ready. Until that version no answer holds any of it:
+
+- the cautions `bill_unpaid`, one for each item with its open dates, `bill_matching_failed` and
+  `bill_closed_by_agent`, and the `items` of `bill_history_missing`;
+- `bill` in each of a line's `payments`, a line's `awaiting_balance` and the `dates` of a `settled` entry;
+- `earlier` and `awaiting_balance` beside a month's [buckets](#buckets).
+
+The forecast, a what-if, free money, the cash projection, the buckets and what needs a look can all hold the new
+cautions then. A client that refuses a `kind` it doesn't know won't be able to read such an answer at all.
 
 For example, the two cautions the household below ends up with once a fuel
 purchase posts:

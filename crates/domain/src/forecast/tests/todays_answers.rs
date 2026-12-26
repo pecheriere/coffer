@@ -13,7 +13,7 @@ use proptest::{prop_assert, prop_assert_eq, proptest};
 use super::properties::input;
 use super::{household, one_off, paid_on, usd};
 use crate::bills::{BeforeHistory, Bills, BudgetsOf, ClosedBy, TakenFromBudgets};
-use crate::forecast::reduction::reduce;
+use crate::forecast::old_rule::read;
 use crate::forecast::{
     CategorySpent, ForecastInput, MonthsInput, MonthsRecord, RefundsUndo, SpentTransaction,
     months_after, record_months,
@@ -67,8 +67,8 @@ fn record(
 fn answers(input: &ForecastInput) -> Bills {
     let input = spent_as_its_rows_say(input);
     let end_exclusive = months_after(input.as_of, input.horizon_months);
-    let reduction = reduce(&input, end_exclusive, input.as_of);
-    reduction.unwrap().answers
+    let read = read(&input, end_exclusive, input.as_of, None);
+    read.unwrap().answers
 }
 
 /// What `taken` says of each payment is no more than its row has, and adds up to what it says of the
