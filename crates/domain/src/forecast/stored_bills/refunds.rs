@@ -6,21 +6,26 @@
 //! groceries, and of a budget of 500 there are 300 left, not 500. Where only a part of the charge
 //! paid a bill, what came back is first what the rest of it had spent.
 //!
-//! While a bill is open, all that came back stays with the budgets. The payment then still counts
-//! for its bill, so this is what keeps the need from falling with it.
+//! The same goes for a goal. A refund filed to it is of the newest charge that is filed to it too,
+//! and any other of what its category was charged, with what is filed there to goals bills took of.
+//!
+//! While a bill is open, all that came back stays with the budgets and the goals. The payment then
+//! still counts for its bill, so this is what keeps the need from falling with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 
+use super::goals::{GoalPayment, part_of};
 use crate::bills::{
-    BillLink, Bills, ClosedBy, LinkNotCounted, RefundBesideBill, TakenOfPayment, WhyNotCounted,
+    BillLink, Bills, ClosedBy, LinkNotCounted, RefundBesideBill, TakenOfGoal, TakenOfPayment,
+    WhyNotCounted,
 };
 use crate::forecast::bill_matching::{Refunded, after_refunds, bills_looked_at_from};
 use crate::forecast::reduction::PoolKey;
 use crate::forecast::types::{ForecastInput, SpentTransaction};
-use crate::ids::{CategoryId, TransactionId};
-use crate::money::Money;
+use crate::ids::{CategoryId, PlannedItemId, TransactionId};
+use crate::money::{Currency, Money};
 
 /// What the refunds among the spending of a forecast do.
 #[derive(Default)]
@@ -29,73 +34,156 @@ pub(super) struct Refunds {
     pub(super) beside: Vec<RefundBesideBill>,
     /// What budgets don't get of them, below 0 as they are money given back.
     pub(super) kept_off: Vec<(TakenOfPayment, i128)>,
+    /// What goals don't get of them, below 0 too.
+    pub(super) kept_off_goals: Vec<TakenOfGoal>,
+    said: Vec<SpentTransaction>,
 }
 
+/// What is filed to goals: all that they spent, and what bills took of it.
+pub(super) struct OfGoals<'a> {
+    pub(super) payments: &'a [GoalPayment],
+    pub(super) taken: &'a [TakenOfGoal],
+}
+
+/// The payments that pay bills, each with whether none of those is open.
+type Paying = BTreeMap<TransactionId, bool>;
+
+/// A charge: what a payment has in one category.
+type ChargeId = (TransactionId, CategoryId);
+
 impl Refunds {
-    /// The refunds of `input` beside `bills`, which say what they take of each payment, and which
-    /// `links` they are read from.
-    pub(super) fn read(bills: &Bills, links: &[BillLink], input: &ForecastInput) -> Self {
-        let spent = &input.spent_transactions;
+    /// The refunds of `input` and of its goals beside `bills`, which say what they take of each
+    /// payment, and which `links` they are read from.
+    pub(super) fn read(
+        bills: &Bills,
+        links: &[BillLink],
+        input: &ForecastInput,
+        goals: &OfGoals<'_>,
+    ) -> Self {
         let mut refunds = Self::default();
-        if spent.iter().all(|row| row.spent_minor >= 0) {
+        let mut of_budgets = input.spent_transactions.iter();
+        let mut of_goals = goals.payments.iter();
+        let is_any_of_budgets = of_budgets.any(|row| row.spent_minor < 0);
+        if !is_any_of_budgets && of_goals.all(|one| one.spent.minor_units >= 0) {
             return refunds;
         }
         let is_closed = paying(bills, links);
-        let taken = taken(bills, &is_closed);
-        let rows = with_older(bills, spent, &taken);
-        let mut order: Vec<usize> = (0..rows.len()).collect();
-        order.sort_by_key(|&at| (rows[at].posted_on, rows[at].transaction));
-        // What a linked split gave back is a part of that payment, and undoes no other.
-        let is_of_a_bill = |row: &SpentTransaction| is_closed.contains_key(&row.transaction);
-        order.retain(|&at| rows[at].spent_minor >= 0 || !is_of_a_bill(&rows[at]));
+        let undone = refunds.read_goals(goals, &is_closed);
+        if is_any_of_budgets {
+            let taken = taken(bills, goals, &is_closed, &undone);
+            refunds.read_budgets(bills, input, &taken, &is_closed);
+        }
+        let said = &mut refunds.said;
+        said.sort_by_key(|row| (row.posted_on, row.transaction, row.category));
+        refunds.beside = said.iter().map(beside).collect();
+        refunds
+    }
+
+    /// Reads those filed to goals, and gives the charges of bills that they undid.
+    fn read_goals(&mut self, goals: &OfGoals<'_>, is_closed: &Paying) -> BTreeSet<ChargeId> {
+        let taken = goals.taken.iter().filter(|one| one.amount.minor_units > 0);
+        let taken: BTreeMap<_, _> = taken
+            .map(|one| (part_of(one), i128::from(one.amount.minor_units)))
+            .collect();
+        let mut by_goal: BTreeMap<PlannedItemId, Vec<SpentTransaction>> = BTreeMap::new();
+        for one in goals.payments {
+            by_goal.entry(one.goal).or_default().push(SpentTransaction {
+                transaction: one.transaction,
+                category: one.category,
+                currency: one.spent.currency,
+                posted_on: one.posted_on,
+                spent_minor: one.spent.minor_units,
+                possible_duplicate: false,
+            });
+        }
+        let mut charges = BTreeSet::new();
+        for (goal, rows) in by_goal {
+            for (refund, charge) in undone(&rows, is_closed).undone {
+                let (refund, charge) = (&rows[refund], &rows[charge]);
+                let part = (goal, charge.transaction, charge.category);
+                let Some(&of_bills) = taken.get(&part) else {
+                    continue;
+                };
+                charges.insert((charge.transaction, charge.category));
+                self.said.push(*refund);
+                if let Some(amount) = kept(refund, charge, of_bills, is_closed) {
+                    self.kept_off_goals.push(TakenOfGoal {
+                        goal,
+                        transaction: refund.transaction,
+                        posted_on: refund.posted_on,
+                        category: refund.category,
+                        amount,
+                    });
+                }
+            }
+        }
+        charges
+    }
+
+    /// Reads those filed to no goal.
+    fn read_budgets(
+        &mut self,
+        bills: &Bills,
+        input: &ForecastInput,
+        taken: &BTreeMap<ChargeId, Charged>,
+        is_closed: &Paying,
+    ) {
+        let rows = with_charged(bills, &input.spent_transactions, taken);
         let Refunded {
             uncounted, undone, ..
-        } = after_refunds(&rows, &order, |_| Date::MIN);
-
+        } = undone(&rows, is_closed);
         for (refund, charge) in undone {
             let (refund, charge) = (&rows[refund], &rows[charge]);
             let Some(one) = taken.get(&(charge.transaction, charge.category)) else {
                 continue;
             };
-            refunds.beside.push(beside(refund));
-            if is_closed[&charge.transaction] {
-                let of_bills = i128::from(one.amount.minor_units);
-                let of_budgets = (i128::from(charge.spent_minor) - of_bills).max(0);
-                let back = -i128::from(refund.spent_minor);
-                let kept = (back - of_budgets).clamp(0, of_bills);
-                refunds.keep_off(refund, kept);
+            self.said.push(*refund);
+            if let Some(amount) = kept(refund, charge, one.of_bills(), is_closed) {
+                let taken = TakenOfPayment {
+                    transaction: refund.transaction,
+                    posted_on: refund.posted_on,
+                    category: refund.category,
+                    amount,
+                };
+                self.kept_off.push((taken, i128::from(amount.minor_units)));
             }
         }
         let paid = paid_in(bills, bills_looked_at_from(input.as_of));
-        let uncounted = uncounted.into_iter().map(|at| &rows[at]);
-        let uncounted = uncounted.filter(|row| paid.contains(&(row.category, row.currency)));
-        refunds.beside.extend(uncounted.map(beside));
-        let day: BTreeMap<_, _> = spent
-            .iter()
-            .map(|row| (row.transaction, row.posted_on))
-            .collect();
-        let beside = &mut refunds.beside;
-        beside.sort_by_key(|one| (day.get(&one.transaction), one.transaction, one.category));
-        refunds
+        let uncounted = uncounted.into_iter().map(|at| rows[at]);
+        self.said
+            .extend(uncounted.filter(|row| paid.contains(&(row.category, row.currency))));
     }
+}
 
-    fn keep_off(&mut self, refund: &SpentTransaction, minor: i128) {
-        let Ok(minor_units) = i64::try_from(-minor) else {
-            return;
-        };
-        if minor_units != 0 {
-            let taken = TakenOfPayment {
-                transaction: refund.transaction,
-                posted_on: refund.posted_on,
-                category: refund.category,
-                amount: Money {
-                    minor_units,
-                    currency: refund.currency,
-                },
-            };
-            self.kept_off.push((taken, -minor));
-        }
+/// Which of the refunds among `rows` undoes which charge. What a linked split gave back is a part of
+/// that payment, and undoes no other.
+fn undone(rows: &[SpentTransaction], paying: &Paying) -> Refunded {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&at| (rows[at].posted_on, rows[at].transaction));
+    let is_of_a_bill = |row: &SpentTransaction| paying.contains_key(&row.transaction);
+    order.retain(|&at| rows[at].spent_minor >= 0 || !is_of_a_bill(&rows[at]));
+    after_refunds(rows, &order, |_| Date::MIN)
+}
+
+/// What of `refund` neither budgets nor goals get, below 0, as bills, all closed, took `of_bills` of
+/// its `charge`. `None` for nothing.
+fn kept(
+    refund: &SpentTransaction,
+    charge: &SpentTransaction,
+    of_bills: i128,
+    is_closed: &Paying,
+) -> Option<Money> {
+    if !is_closed[&charge.transaction] {
+        return None;
     }
+    let of_others = (i128::from(charge.spent_minor) - of_bills).max(0);
+    let back = -i128::from(refund.spent_minor);
+    let kept = (back - of_others).clamp(0, of_bills);
+    let minor_units = i64::try_from(-kept).ok()?;
+    (minor_units != 0).then_some(Money {
+        minor_units,
+        currency: refund.currency,
+    })
 }
 
 fn beside(refund: &SpentTransaction) -> RefundBesideBill {
@@ -136,24 +224,77 @@ fn paying(bills: &Bills, links: &[BillLink]) -> BTreeMap<TransactionId, bool> {
     paying
 }
 
-/// What bills take of each of the payments that pay them, in each category.
-fn taken<'a>(
-    bills: &'a Bills,
-    paying: &BTreeMap<TransactionId, bool>,
-) -> BTreeMap<(TransactionId, CategoryId), &'a TakenOfPayment> {
-    let taken = bills.taken().payments().iter();
-    taken
-        .filter(|one| one.amount.minor_units > 0 && paying.contains_key(&one.transaction))
-        .map(|one| ((one.transaction, one.category), one))
-        .collect()
+/// What bills take of one charge, above 0.
+struct Charged {
+    posted_on: Date,
+    currency: Currency,
+    /// Of what is filed to no goal.
+    of_budgets: i64,
+    of_goals: i64,
+    /// All that is filed there to those goals.
+    filed_to_goals: i64,
 }
 
-/// `spent` and, for what it doesn't reach back to, the payments that paid bills, each with all that
-/// is filed in the category: what bills took of it and what they left to budgets.
-fn with_older(
+impl Charged {
+    fn nothing(posted_on: Date, currency: Currency) -> Self {
+        Self {
+            posted_on,
+            currency,
+            of_budgets: 0,
+            of_goals: 0,
+            filed_to_goals: 0,
+        }
+    }
+
+    fn of_bills(&self) -> i128 {
+        i128::from(self.of_budgets) + i128::from(self.of_goals)
+    }
+}
+
+/// What bills take of each charge of the payments that pay them, but for those `undone` by refunds
+/// of goals: a charge comes back once.
+fn taken(
+    bills: &Bills,
+    goals: &OfGoals<'_>,
+    paying: &Paying,
+    undone: &BTreeSet<ChargeId>,
+) -> BTreeMap<ChargeId, Charged> {
+    let mut taken: BTreeMap<ChargeId, Charged> = BTreeMap::new();
+    let counts = |id: &ChargeId, amount: Money| {
+        amount.minor_units > 0 && paying.contains_key(&id.0) && !undone.contains(id)
+    };
+    for one in bills.taken().payments() {
+        let id = (one.transaction, one.category);
+        if counts(&id, one.amount) {
+            let nothing = || Charged::nothing(one.posted_on, one.amount.currency);
+            taken.entry(id).or_insert_with(nothing).of_budgets = one.amount.minor_units;
+        }
+    }
+    let filed = goals.payments.iter();
+    let filed: BTreeMap<_, _> = filed
+        .map(|one| (one.part(), one.spent.minor_units))
+        .collect();
+    for one in goals.taken {
+        let id = (one.transaction, one.category);
+        if counts(&id, one.amount) {
+            let nothing = || Charged::nothing(one.posted_on, one.amount.currency);
+            let charged = taken.entry(id).or_insert_with(nothing);
+            let minor = one.amount.minor_units;
+            let filed = filed.get(&part_of(one)).copied().unwrap_or(minor);
+            charged.of_goals = charged.of_goals.saturating_add(minor);
+            charged.filed_to_goals = charged.filed_to_goals.saturating_add(filed);
+        }
+    }
+    taken
+}
+
+/// `spent`, with what else is filed in the category of each payment that paid bills: to the goals
+/// that bills took of and, for what `spent` doesn't reach back to, what they took of the rest and
+/// what they left of it to budgets.
+fn with_charged(
     bills: &Bills,
     spent: &[SpentTransaction],
-    taken: &BTreeMap<(TransactionId, CategoryId), &TakenOfPayment>,
+    taken: &BTreeMap<ChargeId, Charged>,
 ) -> Vec<SpentTransaction> {
     let known: BTreeSet<_> = spent
         .iter()
@@ -163,17 +304,27 @@ fn with_older(
     let left = left.filter_map(|one| Some(((one.transaction, one.category?), one.amount)));
     let left: BTreeMap<_, _> = left.collect();
     let older = taken.iter().filter(|(id, _)| !known.contains(id));
-    let older = older.map(|(id, one)| SpentTransaction {
-        transaction: one.transaction,
-        category: one.category,
-        currency: one.amount.currency,
-        posted_on: one.posted_on,
-        spent_minor: left.get(id).map_or(one.amount.minor_units, |left| {
-            one.amount.minor_units.saturating_add(left.minor_units)
-        }),
-        possible_duplicate: false,
+    let older = older.map(|(id, one)| {
+        let left = left.get(id).map_or(0, |left| left.minor_units);
+        let of_budgets = one.of_budgets.saturating_add(left);
+        SpentTransaction {
+            transaction: id.0,
+            category: id.1,
+            currency: one.currency,
+            posted_on: one.posted_on,
+            spent_minor: of_budgets.saturating_add(one.filed_to_goals),
+            possible_duplicate: false,
+        }
     });
-    spent.iter().copied().chain(older).collect()
+    let spent = spent.iter().map(|row| {
+        let charged = taken.get(&(row.transaction, row.category));
+        let to_goals = charged.map_or(0, |one| one.filed_to_goals);
+        SpentTransaction {
+            spent_minor: row.spent_minor.saturating_add(to_goals),
+            ..*row
+        }
+    });
+    spent.chain(older).collect()
 }
 
 /// The categories and currencies of the bills since `from` that payments closed.

@@ -284,6 +284,7 @@ fn payment_row(row: &SqliteRow) -> Result<PaymentRow, StoreError> {
         is_typed: int(row, "is_typed")? == 1,
         parts: vec![PaymentPart {
             category,
+            goal: parsed_opt(row, "goal_id")?,
             amount_minor: part.map_or(paid, i64::saturating_neg),
         }],
         is_a_goals: text_opt(row, "goal_id")?.is_some(),

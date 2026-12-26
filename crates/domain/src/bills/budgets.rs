@@ -28,7 +28,7 @@ use jiff::civil::Date;
 use super::asked::{Asked, LeastHeld, pool};
 use super::book::{Book, Paid};
 use super::state::to_minor;
-use crate::ids::{CategoryId, TransactionId};
+use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::money::Money;
 
 /// What a payment takes off the budgets of one category.
@@ -52,18 +52,38 @@ pub struct TakenOfPayment {
     pub amount: Money,
 }
 
-/// What a payment has in one category.
+/// What bills take of a payment in the part of one category that is filed to a goal, so that the
+/// goal didn't spend it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakenOfGoal {
+    pub goal: PlannedItemId,
+    pub transaction: TransactionId,
+    pub posted_on: Date,
+    pub category: CategoryId,
+    /// As that of [`TakenOfPayment`].
+    pub amount: Money,
+}
+
+/// What a payment has in one category, of one goal or of none.
 struct Share<'a> {
     paid: &'a Paid<'a>,
+    /// With one it is the goal's spending and in no budget.
+    goal: Option<PlannedItemId>,
     category: Option<CategoryId>,
     filed: i128,
-    /// What of it the budgets have.
+    /// What of it the budgets have, or the goal.
     spent: i128,
     /// What that is lowered by if the payment is one of those lowered.
     excess: i128,
 }
 
 impl Share<'_> {
+    /// In which order what paid a bill of `category` comes out of the shares of its payment: what is
+    /// filed there first, then the others, and what is filed to a goal after all of them.
+    fn place(&self, category: Option<CategoryId>) -> impl Ord + use<> {
+        (self.goal.is_some(), self.category != category)
+    }
+
     /// `None` for nothing.
     fn money(&self, minor_units: i128) -> Option<Money> {
         // The parts of a payment in one category can add up to more than an amount can be.
@@ -85,6 +105,12 @@ impl<'a> Shares<'a> {
         // Equal ones stay in the order of the book.
         by_excess.sort_by_key(|share| Reverse(share.excess));
         for share in by_excess {
+            if share.goal.is_some() {
+                // A goal adds up years of payments in every category, so each of its own in question
+                // is lowered: that may ask for too much, never for too little.
+                share.spent -= share.excess;
+                continue;
+            }
             let bills = asked.bills_in.get_mut(&pool(share.paid, share.category));
             if let Some(bills) = bills.filter(|bills| **bills > 0) {
                 *bills -= 1;
@@ -95,7 +121,8 @@ impl<'a> Shares<'a> {
     }
 
     pub fn spending(&self) -> Vec<BudgetSpending> {
-        let spent = self.0.iter().filter_map(|share| {
+        let of_budgets = self.0.iter().filter(|share| share.goal.is_none());
+        let spent = of_budgets.filter_map(|share| {
             Some(BudgetSpending {
                 transaction: share.paid.payment.transaction,
                 posted_on: share.paid.payment.posted_on,
@@ -109,7 +136,8 @@ impl<'a> Shares<'a> {
     /// Each with exactly how much it is, for whoever adds them up: `amount` says no more than an
     /// amount can be. What is filed nowhere is in no budget, so what bills take of that isn't said.
     pub fn taken(&self) -> Vec<(TakenOfPayment, i128)> {
-        let taken = self.0.iter().filter_map(|share| {
+        let of_budgets = self.0.iter().filter(|share| share.goal.is_none());
+        let taken = of_budgets.filter_map(|share| {
             let minor = share.filed - share.spent;
             let taken = TakenOfPayment {
                 transaction: share.paid.payment.transaction,
@@ -118,6 +146,20 @@ impl<'a> Shares<'a> {
                 amount: share.money(minor)?,
             };
             Some((taken, minor))
+        });
+        taken.collect()
+    }
+
+    /// The same of what is filed to goals.
+    pub fn taken_of_goals(&self) -> Vec<TakenOfGoal> {
+        let taken = self.0.iter().filter_map(|share| {
+            Some(TakenOfGoal {
+                goal: share.goal?,
+                transaction: share.paid.payment.transaction,
+                posted_on: share.paid.payment.posted_on,
+                category: share.category?,
+                amount: share.money(share.filed - share.spent)?,
+            })
         });
         taken.collect()
     }
@@ -141,10 +183,9 @@ fn shares<'a>(book: &'a Book<'a>, least_held: &BTreeMap<usize, LeastHeld>) -> Ve
         if let Some(held) = least_held.get(&at) {
             let mut excess = (spends - rest.min(held.minor)).max(0);
             // As what a payment paid does, this comes out of the bill's own category first.
-            let (own, others): (Vec<_>, Vec<_>) = of_payment
-                .iter_mut()
-                .partition(|share| share.category == held.category);
-            for share in own.into_iter().chain(others) {
+            let mut in_order: Vec<_> = of_payment.iter_mut().collect();
+            in_order.sort_by_key(|share| share.place(held.category));
+            for share in in_order {
                 share.excess = take(&mut excess, share.spent);
             }
         }
@@ -156,17 +197,27 @@ fn shares<'a>(book: &'a Book<'a>, least_held: &BTreeMap<usize, LeastHeld>) -> Ve
 /// Takes what is linked of `paid` out of its `shares`: what it paid of each bill out of that bill's
 /// category, and only once every bill has had its own, what isn't filed there out of the others. 100
 /// are 50 of groceries and 50 of clothes, and paid a grocery bill of 10 and a coat of 40: 40 of
-/// groceries and 10 of clothes are spending.
+/// groceries and 10 of clothes are spending. What is filed to a goal comes last, in the same order:
+/// 60 of a goal and 40 of groceries paid a grocery bill of 70, so the goal spent 30. A goal that
+/// asks for too much is safe, and one said to have spent what a bill took isn't.
 fn take_linked(paid: &Paid<'_>, shares: &mut [Share<'_>]) {
     let mut linked = paid.amount() - paid.rest();
-    for share in &mut *shares {
-        let mut own = paid.linked_in.get(&share.category).copied().unwrap_or(0);
-        let taken = take(&mut own, share.spent);
-        share.spent -= taken;
-        linked -= taken;
-    }
-    for share in shares {
-        share.spent -= take(&mut linked, share.spent);
+    let mut linked_in = paid.linked_in.clone();
+    // Those of no goal are before the others.
+    let budgets = shares.partition_point(|share| share.goal.is_none());
+    let (of_budgets, of_goals) = shares.split_at_mut(budgets);
+    for shares in [of_budgets, of_goals] {
+        for share in &mut *shares {
+            let Some(own) = linked_in.get_mut(&share.category) else {
+                continue;
+            };
+            let taken = take(own, share.spent.min(linked));
+            share.spent -= taken;
+            linked -= taken;
+        }
+        for share in shares {
+            share.spent -= take(&mut linked, share.spent);
+        }
     }
 }
 
@@ -177,14 +228,16 @@ fn take(from: &mut i128, most: i128) -> i128 {
     taken
 }
 
-/// What of it is filed in each category, all of it spent.
+/// What of it is filed in each category, all of it spent: what no goal has first, then that of each.
 fn by_category<'a>(paid: &'a Paid<'a>) -> Vec<Share<'a>> {
     let mut filed: BTreeMap<_, i128> = BTreeMap::new();
     for part in &paid.payment.parts {
-        *filed.entry(part.category).or_default() += i128::from(part.amount_minor);
+        let filed = filed.entry((part.goal, part.category)).or_default();
+        *filed += i128::from(part.amount_minor);
     }
-    let shares = filed.into_iter().map(|(category, filed)| Share {
+    let shares = filed.into_iter().map(|((goal, category), filed)| Share {
         paid,
+        goal,
         category,
         filed,
         spent: filed,

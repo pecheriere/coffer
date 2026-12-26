@@ -182,6 +182,8 @@ impl BillPayment {
 pub struct PaymentPart {
     /// `None` while nobody filed it.
     pub category: Option<CategoryId>,
+    /// The goal it is filed to beside that. No budget of its category has it then.
+    pub goal: Option<PlannedItemId>,
     pub amount_minor: i64,
 }
 

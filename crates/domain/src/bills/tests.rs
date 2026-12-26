@@ -127,6 +127,7 @@ impl Home {
             amount: usd(amount),
             words: PaymentWords::new(None, Some(text)),
             parts: vec![PaymentPart {
+                goal: None,
                 category: Some(self.category),
                 amount_minor: amount,
             }],

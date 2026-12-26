@@ -3,11 +3,11 @@
 
 use coffer_domain::accounts::{AccountKind, LiquidityClass};
 use coffer_domain::transactions::CategoryKind;
-use coffer_store::{AccountChanges, NewAccount};
+use coffer_store::{AccountChanges, BillPaymentScope, NewAccount};
 use jiff::civil::date;
 
 use super::super::plan::{at, world};
-use super::{AS_OF, Flag, cash_account};
+use super::{AS_OF, Flag, SplitInput, cash_account};
 
 /// Balance dated Nov 10, a purchase of 500,000 posted Nov 14, `as_of` Nov 15: the
 /// balance doesn't show it yet, so the need isn't reduced.
@@ -25,6 +25,63 @@ async fn goal_spent_ignores_spending_newer_than_the_balance() {
         .spend_on_goal(world.account, date(2026, 11, 10), goal, -7)
         .await;
     assert_eq!(world.goal_spent(goal).await, 7, "the balance day shows it");
+}
+
+/// 100 are split between two goals and the groceries. Each payment says what each goal spent of it,
+/// by the rules of what they add up to: one that the balance doesn't show yet isn't there, though a
+/// bill may have been paid with it. All are read at once, however many there are.
+#[tokio::test]
+async fn goal_payments_add_up_to_what_goals_spent() {
+    let world = world().await;
+    let (roof, boat) = (world.goal().await, world.goal().await);
+    let account = world.forecast_account(cash_account("Joint")).await;
+    let split = |goal, minor_units| SplitInput {
+        category: world.category,
+        minor_units,
+        goal,
+    };
+    let balance_on = date(2026, 11, 10);
+    world.balance(account, balance_on, 0).await;
+    let splits = [
+        split(Some(roof), -50),
+        split(Some(boat), -30),
+        split(None, -20),
+    ];
+    let (first, later) = (date(2025, 3, 1), date(2026, 11, 11));
+    world
+        .split_transaction(account, first, "USD", &splits)
+        .await;
+    world.spend_on_goal(account, balance_on, roof, 7).await;
+    world.spend_on_goal(account, later, roof, -900).await;
+
+    let mut tx = world.store.begin().await.unwrap();
+    let payments = tx.goal_payments(AS_OF).await.unwrap();
+    let scope = BillPaymentScope::Since(first);
+    let paid = tx.payments_for_bills(scope).await.unwrap().rows;
+    drop(tx);
+    let of = |goal| {
+        let rows = payments.iter().filter(|one| one.goal == goal);
+        let rows = rows.map(|one| (one.posted_on, one.category, one.spent.minor_units));
+        rows.collect::<Vec<_>>()
+    };
+    let category = world.category;
+    assert_eq!(
+        of(roof),
+        [(first, category, 50), (balance_on, category, -7)]
+    );
+    assert_eq!(of(boat), [(first, category, 30)]);
+    assert_eq!(world.goal_spent(roof).await, 43);
+    assert_eq!(world.goal_spent(boat).await, 30);
+
+    let shared = paid.iter().find(|one| one.posted_on == first).unwrap();
+    let parts = shared
+        .parts
+        .iter()
+        .map(|part| (part.goal, part.amount_minor));
+    let parts: Vec<_> = parts.collect();
+    assert_eq!(parts, [(Some(roof), 50), (Some(boat), 30), (None, 20)]);
+    let boats = payments.iter().find(|one| one.goal == boat).unwrap();
+    assert_eq!(boats.transaction, shared.transaction);
 }
 
 /// It never touched counted cash, so no balance date holds it back: from an account

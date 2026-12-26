@@ -122,6 +122,7 @@ pub(super) fn split(items: i64, purchases: usize, others: usize) -> Home {
         let amount = 5_000 + i64::try_from(at * 37 % 4_000).unwrap();
         home.pay("shop", amount, day(days));
         let part = |category, amount_minor| PaymentPart {
+            goal: None,
             category,
             amount_minor,
         };
