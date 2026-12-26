@@ -277,7 +277,54 @@ fn reduction_of(input: &ForecastInput) -> Reduction {
     reduce(input, months_after(input.as_of, 1), input.as_of).unwrap()
 }
 
+/// What the API documents ahead of the switch to stored bills, in no answer until then. What needs a
+/// look has the cautions of its buckets.
+fn holds_nothing_ahead_of_its_time(answer: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    const KINDS: [&str; 3] = [
+        "bill_unpaid",
+        "bill_matching_failed",
+        "bill_closed_by_agent",
+    ];
+    const FIELDS: [&str; 4] = ["bill", "awaiting_balance", "earlier", "dates"];
+    match answer {
+        Value::Object(fields) => {
+            let kind = fields.get("kind").and_then(Value::as_str);
+            let is_new = kind.is_some_and(|kind| KINDS.contains(&kind))
+                || FIELDS.iter().any(|field| fields.contains_key(*field))
+                || kind == Some("bill_history_missing") && fields.contains_key("items");
+            !is_new && fields.values().all(holds_nothing_ahead_of_its_time)
+        }
+        Value::Array(values) => values.iter().all(holds_nothing_ahead_of_its_time),
+        _ => true,
+    }
+}
+
 proptest! {
+    #[test]
+    fn no_answer_holds_what_only_stored_bills_say(input in many_budgets()) {
+        let (buckets, free_money) = (buckets_of(&input), compute_free_money(&input).unwrap());
+        let look = crate::forecast::needs_a_look(&crate::forecast::NeedsALookInput {
+            forecast: &input,
+            buckets: &buckets,
+            free_money: &free_money,
+            months: Some(&months_of(&input)),
+            thresholds: &BTreeMap::new(),
+            to_review: 1,
+            possible_duplicates: 1,
+        });
+        let answers = [
+            serde_json::to_value(crate::forecast::compute_forecast(&input).unwrap()),
+            serde_json::to_value(&free_money),
+            serde_json::to_value(crate::forecast::compute_cash_projection(&input).unwrap()),
+            serde_json::to_value(&buckets),
+            serde_json::to_value(look.unwrap()),
+        ];
+        for answer in answers {
+            prop_assert!(holds_nothing_ahead_of_its_time(&answer.unwrap()));
+        }
+    }
+
     /// Budget by budget, and so category by category, what a bucket has left is what the forecast,
     /// free money and the projection hold for it.
     #[test]

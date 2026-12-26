@@ -521,6 +521,7 @@ fn a_bill_before_the_first_transaction_is_not_treated_as_unpaid() {
             currency: super::currency("USD"),
             occurrences: 1,
             amount: usd(1_000),
+            items: Vec::new(),
         }]
     );
 }
@@ -550,6 +551,7 @@ fn with_no_transactions_only_last_months_bills_are_let_off() {
                 currency: super::currency("USD"),
                 occurrences: 1,
                 amount: usd(5_000),
+                items: Vec::new(),
             },
         ]
     );

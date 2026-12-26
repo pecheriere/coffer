@@ -21,7 +21,7 @@ use coffer_store::{
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use utoipa::ToSchema;
 
 use self::of_item::{PlanAsRead, said_of_item};
@@ -33,6 +33,9 @@ use crate::bills::stored::{LinkIdle, NoBill, StoredBills, is_open};
 mod lowered;
 mod of_item;
 pub(crate) mod ways;
+
+/// Under the name it has in the API.
+pub use coffer_domain::bills::BillState as BillStatus;
 
 pub use self::lowered::{LoweredByAgent, LoweredByAgents};
 pub use self::of_item::{ItemByAgent, ItemEnded, ItemPaidOutside, ItemWord, ItemsByAgents};
@@ -46,29 +49,6 @@ const PAGE: u32 = 50;
 const MAX_PAGE: u32 = 200;
 /// How many links that count for nothing, and refused payments, are shown of an item.
 const SHOWN_OF_ITEM: usize = 20;
-
-/// What became of a bill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BillStatus {
-    /// Its date is still to come, and nothing closed it yet.
-    ToCome,
-    /// Its date came, and neither payments nor anybody's word closed it.
-    Open,
-    Paid,
-    Skipped,
-}
-
-impl From<BillState> for BillStatus {
-    fn from(state: BillState) -> Self {
-        match state {
-            BillState::ToCome => Self::ToCome,
-            BillState::Open => Self::Open,
-            BillState::Paid => Self::Paid,
-            BillState::Skipped => Self::Skipped,
-        }
-    }
-}
 
 /// Why coffer didn't link a payment to a bill by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -232,7 +212,7 @@ pub struct BillView {
     pub item: PlannedItemId,
     #[schema(value_type = String, format = Date)]
     pub due_on: Date,
-    pub state: BillStatus,
+    pub state: BillState,
     /// What the plan says of its month, or what a paid bill was paid at.
     pub amount: Money,
     #[schema(required)]
@@ -432,7 +412,7 @@ pub(super) fn item_as_shown(
 /// Which bills to list.
 #[derive(Debug, Clone, Default)]
 pub struct BillFilter {
-    pub state: Option<BillStatus>,
+    pub state: Option<BillState>,
     pub item: Option<PlannedItemId>,
     /// Those due on this day or later.
     pub from: Option<Date>,
@@ -461,7 +441,7 @@ impl Asked<'_> {
     fn takes(&self, bill: &Bill) -> bool {
         let (on, filter) = (bill.id.on, self.filter);
         self.is_of(bill.id.item)
-            && filter.state.is_none_or(|state| state == bill.state.into())
+            && filter.state.is_none_or(|state| state == bill.state)
             && filter.from.is_none_or(|from| on >= from)
             && filter.to.is_none_or(|to| on < to)
     }
@@ -609,7 +589,7 @@ impl<'a> Shown<'a> {
         BillView {
             item: bill.id.item,
             due_on: bill.id.on,
-            state: bill.state.into(),
+            state: bill.state,
             amount: bill.amount,
             category: bill.category,
             approximate: bill.is_approximate,

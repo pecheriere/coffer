@@ -207,6 +207,7 @@ fn listed(
             difference: money(received - i128::from(planned.minor_units), planned.currency)?,
         }),
         before_history: false,
+        bill: None,
     })
 }
 

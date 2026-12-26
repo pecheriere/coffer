@@ -67,6 +67,7 @@ pub(super) fn settled_lines(
                 kind,
                 occurrences: count(&dates)?,
                 amount: money(cost, item.amount.currency)?,
+                dates: Vec::new(),
             });
         }
     }

@@ -251,6 +251,7 @@ pub(super) fn dated_line(
         counted: money(counted, currency)?,
         goal: None,
         payments: payments.clone(),
+        awaiting_balance: None,
     }))
 }
 
@@ -293,6 +294,7 @@ pub(super) fn goal_line(
         category: item.category,
         account_hint: item.account_hint,
         effective_from: item.in_force.from,
+        awaiting_balance: None,
         occurrences: 0,
         first_on: None,
         last_on: None,

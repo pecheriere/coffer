@@ -65,12 +65,13 @@ pub use projection::{
 };
 pub use stored_bills::{BesideStoredBills, stored_bills};
 pub use types::{
-    AccountInput, AccountLine, BalanceInput, Blocker, CategorySpent, Caution, CurrencyTotals,
-    FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError, ForecastInput,
-    ForecastStatus, GoalLine, HintEffect, ItemInput, ItemLine, LineSource, LooseEnds, MonthBucket,
-    MonthCurrency, MonthItem, NewerSpending, NotCountedReason, OccurrencePayment, PaidBy,
-    ReceivedTransaction, RuleFiledTransfers, SettledBudget, SettledLine, SpentTransaction,
-    UnboundAccount,
+    AccountInput, AccountLine, BalanceInput, BillClosedByWord, Blocker, CategorySpent, Caution,
+    CurrencyTotals, FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError,
+    ForecastInput, ForecastStatus, GoalLine, HintEffect, ItemBeforeHistory, ItemInput, ItemLine,
+    ItemNotMatched, ItemUnpaid, KeptForBills, LineSource, LooseEnds, MonthBucket, MonthCurrency,
+    MonthItem, NewerSpending, NotCountedReason, OccurrenceBill, OccurrencePaidWith,
+    OccurrencePayment, PaidBy, ReceivedTransaction, RuleFiledTransfers, SettledBudget, SettledLine,
+    SpentTransaction, UnboundAccount, UnpaidBillCandidates, UnpaidBills,
 };
 
 /// Computes the forecast for `input`, which the caller has validated.

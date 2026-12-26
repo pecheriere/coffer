@@ -268,7 +268,7 @@ fn a_paid_bill_keeps_what_it_cost() {
 
     assert_eq!(answers.figures("Rent"), [1_000, 1_000, 0, 0]);
     assert_eq!(answers.differing(), []);
-    let payment = line(&answers.forecast, "Rent").payments[0];
+    let payment = &line(&answers.forecast, "Rent").payments[0];
     assert_eq!(payment.amount, usd(1_000));
     let paid_by = payment.paid_by.unwrap();
     assert_eq!((paid_by.amount, paid_by.difference), (usd(1_000), usd(0)));

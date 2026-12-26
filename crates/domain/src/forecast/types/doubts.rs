@@ -3,7 +3,10 @@
 use jiff::civil::Date;
 use serde::Serialize;
 
-use super::{FeedProblemReason, FeedStatus, HintEffect, LineSource};
+use super::{
+    BillClosedByWord, FeedProblemReason, FeedStatus, HintEffect, ItemBeforeHistory, ItemNotMatched,
+    ItemUnpaid, LineSource,
+};
 use crate::ids::{
     AccountId, CategoryId, ConnectionId, CoverId, PlannedItemId, ProviderAccountId, TransactionId,
     TransferLinkId,
@@ -92,7 +95,24 @@ pub enum Caution {
         currency: Currency,
         occurrences: u32,
         amount: Money,
+        /// Each item these bills are of. Not sent yet.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        items: Vec<ItemBeforeHistory>,
     },
+    /// An item has open bills, the first of them at least 5 days old: neither payments nor anybody's
+    /// word closed them. One for each item, whatever month they are of. Link the payment or say what
+    /// became of them with `answerBills`. Not sent yet: a later version sends it in place of
+    /// `bill_not_seen`, `bill_unpaid_last_month`, `last_month_loose_ends` and
+    /// `bill_payment_unclear`.
+    BillUnpaid(ItemUnpaid),
+    /// Coffer couldn't match an item's payments with its bills, or hasn't yet. Its open bills all
+    /// count as needed, however old, so the number shows less to invest than there may be. It tries
+    /// again by itself. Not sent yet.
+    BillMatchingFailed(ItemNotMatched),
+    /// In the last 30 days an agent said that this bill is paid or skipped, which payments alone
+    /// don't show: `amount` of it was seen paid by none, and no longer counts as needed.
+    /// `undoBillAnswer` takes the word back. Not sent yet.
+    BillClosedByAgent(BillClosedByWord),
     /// A refund in a category where a bill is paid, too small or large to count against a charge
     /// there, so the bill stays paid. If it was part of that payment, the surplus reads high by up
     /// to `amount`.
