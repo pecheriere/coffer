@@ -32,10 +32,20 @@ type Undone = BTreeMap<(TransactionId, Filed), (i64, i64)>;
 struct Charge {
     /// What is left to come back where the refund is filed.
     size: i64,
-    /// What of all that is left no bill took, whoever spent it.
-    own: i64,
-    /// What bills took of what is left where the refund is filed.
-    of_bills: i64,
+    /// What of that is no bill's of the part that is filed as the refund is, and what is a bill's.
+    own_of_part: i64,
+    of_bills_of_part: i64,
+    /// What no bill took of the other parts, for a refund to no goal that is more than that part.
+    own_of_others: i64,
+}
+
+impl Charge {
+    /// What of `back` is bills': each of the four comes back after the one before it.
+    fn of_bills(&self, back: i64) -> i64 {
+        let after_own = (back - self.own_of_part).max(0);
+        let in_part = after_own.min(self.of_bills_of_part);
+        in_part + (after_own - in_part - self.own_of_others).max(0)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -99,8 +109,6 @@ fn drawn() -> impl Strategy<Value = Drawn> {
         Back::AsFiled,
         Back::AsFiled,
         Back::ToNoGoal,
-        // Often, as it takes one to be kept off both a goal and a budget.
-        Back::Whole,
         Back::Whole,
         Back::Whole,
     ];
@@ -169,9 +177,10 @@ impl Worked {
     }
 
     /// What it was charged for as a refund filed so sees it. What bills took nothing of is a charge of
-    /// each goal and one of the budgets. The rest is one charge, of which what no bill took comes back
-    /// first, be it another goal's: 60 of the roof's paid a bill beside 40 of the boat's, and of 60 that
-    /// come back to the roof 40 are of what no bill took (the design's §8, "A refund").
+    /// each goal and one of the budgets. The rest is one charge, of which a refund is first of the part
+    /// it is filed to: 60 of the roof's paid a bill beside 40 of the boat's, and 60 that come back to
+    /// the roof are all the bill's (the design's §8, "A refund"). As those of goals are looked at first,
+    /// none finds that more came back to no goal than was filed so.
     fn charge(&self, (goal, category): Filed, undone: &Undone) -> Charge {
         // What a split gave back is no part of what can come back.
         let filed = |goal| {
@@ -185,25 +194,24 @@ impl Worked {
         if (0..3).all(|goal| taken(goal) == 0) {
             return Charge {
                 size: filed(goal),
-                own: filed(goal),
-                of_bills: 0,
+                own_of_part: filed(goal),
+                of_bills_of_part: 0,
+                own_of_others: 0,
             };
         }
-        let all: i64 = (0..3).map(|goal| filed(goal) - undone(goal).0).sum();
-        let of_bills: i64 = (0..3).map(|goal| taken(goal) - undone(goal).1).sum();
-        let of_bills = of_bills.min(all);
-        if goal == 0 {
-            return Charge {
-                size: all,
-                own: all - of_bills,
-                of_bills,
-            };
-        }
-        let (back, kept) = undone(goal);
+        let left = |goal| filed(goal) - undone(goal).0;
+        let of_bills = |goal| taken(goal) - undone(goal).1;
+        let own = |goal| left(goal) - of_bills(goal);
+        let is_goals = goal > 0;
         Charge {
-            size: (filed(goal) - back).min(all),
-            own: all - of_bills,
-            of_bills: (taken(goal) - kept).min(of_bills),
+            size: if is_goals {
+                left(goal)
+            } else {
+                (0..3).map(left).sum()
+            },
+            own_of_part: own(goal),
+            of_bills_of_part: of_bills(goal),
+            own_of_others: if is_goals { 0 } else { own(1) + own(2) },
         }
     }
 }
@@ -404,7 +412,7 @@ impl Known {
             return 0;
         };
         let back = back.min(charge.size);
-        let of_bills = (back - charge.own).clamp(0, charge.of_bills);
+        let of_bills = charge.of_bills(back);
         undone.insert((one.transaction, filed), (back, of_bills));
         let is_closed = |bill: usize| self.paid[bill] >= self.costs[bill].1;
         if one.linked.iter().all(|(bill, _)| is_closed(*bill)) {

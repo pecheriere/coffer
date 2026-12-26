@@ -38,7 +38,10 @@ impl Household<'_> {
     fn on(&self, today: Date) -> Stored {
         let category = CategoryId::new();
         let repair = one_off("Repair", usd(self.costs), SEP_1, category);
-        let (roof, shed) = (due("Roof", 5_000), due("Shed", 5_000));
+        // Bills take from goals in the order of their ids, so from the roof first.
+        let mut goals = [due("Roof", 5_000), due("Shed", 5_000)];
+        goals.sort_by_key(id);
+        let [roof, shed] = goals;
         let mut stored = Stored::on(today);
         stored.bill(&[&repair], SEP_1);
         stored.plan(&[&groceries(category), &roof, &shed]);
@@ -250,6 +253,56 @@ fn what_a_goal_got_back_a_part_of_comes_back_whole_in_groceries() {
             back: &back,
         };
         household.assert_spent([1, 0], [0, 0]);
+    }
+}
+
+/// It took the 40 of groceries and left the roof its 60. Both came back as they were filed: the 40 are
+/// its own and the 60 the roof's, in either order.
+#[test]
+fn groceries_that_paid_a_bill_come_back_as_the_bills_beside_a_goals_own_part() {
+    for (back, september, october) in [
+        ([(SEP_20, Food, 40), (OCT_10, Roof, 60)], [1, 60], [0, -60]),
+        ([(SEP_20, Roof, 60), (OCT_10, Food, 40)], [1, 0], [0, 0]),
+    ] {
+        let household = Household {
+            costs: 40,
+            paid: &[(Roof, 60), (Food, 40)],
+            back: &back,
+        };
+        household.assert_spent(september, october);
+    }
+}
+
+/// It took the roof's 60 and left the shed its 40.
+#[test]
+fn a_goals_part_that_paid_a_bill_comes_back_as_the_bills_beside_another_goals_own() {
+    for (back, september, october) in [
+        ([(SEP_20, Roof, 60), (OCT_10, Shed, 40)], [1, 40], [0, -40]),
+        ([(SEP_20, Shed, 40), (OCT_10, Roof, 60)], [1, 0], [0, 0]),
+    ] {
+        let household = Household {
+            costs: 60,
+            paid: &[(Roof, 60), (Shed, 40)],
+            back: &back,
+        };
+        household.assert_spent(september, october);
+    }
+}
+
+/// It took the 40 of groceries and 30 of the roof's 60. Of 80 in groceries 40 are theirs, and so the
+/// bill's. The other 40 are of the roof's part: first what the bill left of it, then the bill's.
+#[test]
+fn what_comes_back_beyond_the_groceries_is_first_what_no_bill_took_of_a_goals_part() {
+    for (back, september, october) in [
+        ([(SEP_20, Food, 80), (OCT_10, Roof, 20)], [-29, 30], [0, 0]),
+        ([(SEP_20, Roof, 20), (OCT_10, Food, 80)], [1, 10], [-10, 0]),
+    ] {
+        let household = Household {
+            costs: 70,
+            paid: &[(Roof, 60), (Food, 40)],
+            back: &back,
+        };
+        household.assert_spent(september, october);
     }
 }
 

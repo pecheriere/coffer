@@ -3,8 +3,9 @@
 //! today's rules, by [`Walk`].
 //!
 //! What came back of a bill's payment is no budget's money: 1,000 of rent came back beside 200 of
-//! groceries, and of a budget of 500 there are 300 left, not 500. Where only a part of the charge
-//! paid a bill, what came back is first what the rest of it had spent.
+//! groceries, and of a budget of 500 there are 300 left, not 500. What came back is first of the part
+//! of the charge that it is filed to, a goal's or what is filed to no goal. Where only some of that
+//! part paid a bill, it is first what the rest of the part had spent.
 //!
 //! The same goes for a goal. A refund filed to it is of the newest charge that is filed to it too,
 //! and any other of what its category was charged, with all that is filed there to goals.
@@ -243,47 +244,71 @@ fn paying(bills: &Bills, links: &[BillLink]) -> BTreeMap<TransactionId, bool> {
 struct Charged {
     posted_on: Date,
     currency: Currency,
-    /// All of it, whoever it is filed to.
-    left: i128,
-    /// What of that bills took.
-    of_bills: i128,
-    parts: Vec<PartOfGoal>,
+    /// All of it, whoever it is filed to. Less than its parts together once more came back to no goal
+    /// than was filed to none, as that is of no goal by name.
+    whole: Left,
+    to_none: Left,
+    to_goals: Vec<(PlannedItemId, Left)>,
 }
 
-/// What is left of a charge's part that is filed to a goal.
-struct PartOfGoal {
-    goal: PlannedItemId,
-    left: i128,
+/// What is left of a charge or of one part of it.
+#[derive(Clone, Copy, Default)]
+struct Left {
+    minor: i128,
     /// What of that bills took.
     of_bills: i128,
+}
+
+impl Left {
+    /// What of it no bill took.
+    fn own(self) -> i128 {
+        self.minor - self.of_bills
+    }
+
+    /// Has `back` come back of it, of which `of_bills` are bills'.
+    fn give_back(&mut self, back: i128, of_bills: i128) {
+        self.minor -= back;
+        self.of_bills = (self.of_bills - of_bills).min(self.minor);
+    }
 }
 
 impl Charged {
     /// Has `back`, no more than its [row](Self::rows), come back to `goal` or to none, and gives what
-    /// of that is bills'. `None` when bills took nothing of what comes back there.
+    /// of that is bills'. `None` when bills took nothing of what can come back there.
     ///
-    /// What no bill took comes back first, whoever spent it. A goal is kept off no more than bills
-    /// took of its own part.
+    /// It is first of the part it is filed to, and of that first what no bill took. What came back to
+    /// no goal beyond that part is of the others, and again first what no bill took. A goal is kept off
+    /// no more than bills took of its own part.
     fn give_back(&mut self, goal: Option<PlannedItemId>, back: i128) -> Option<i128> {
-        let mut parts = self.parts.iter_mut();
-        let part = parts.find(|part| Some(part.goal) == goal);
-        let most = part.as_ref().map_or(self.of_bills, |part| part.of_bills);
-        let most = most.min(self.of_bills);
-        let of_bills = (back - (self.left - self.of_bills)).clamp(0, most);
-        self.left -= back;
-        self.of_bills = (self.of_bills - of_bills).min(self.left);
-        if let Some(part) = part {
-            part.left -= back;
-            part.of_bills = (part.of_bills - of_bills).min(part.left);
-        }
+        let whole = self.whole;
+        let part = match goal {
+            None => &mut self.to_none,
+            Some(goal) => {
+                let mut parts = self.to_goals.iter_mut();
+                &mut parts.find(|(of, _)| *of == goal)?.1
+            }
+        };
+        let of_part = part.of_bills.min(whole.of_bills);
+        let most = goal.map_or(whole.of_bills, |_| of_part);
+
+        let own = part.own().min(whole.own());
+        let in_part = back.min(part.minor);
+        let kept_in_part = (in_part - own).clamp(0, of_part);
+        let own_of_others = whole.own() - own;
+        let beyond = back - in_part - own_of_others;
+        let of_bills = kept_in_part + beyond.clamp(0, whole.of_bills - kept_in_part);
+
+        part.give_back(in_part, kept_in_part);
+        self.whole.give_back(back, of_bills);
         (most > 0).then_some(of_bills)
     }
 
     /// What refunds filed to each goal and to none can still undo of it.
     fn rows(&self) -> impl Iterator<Item = (Option<PlannedItemId>, i128)> {
-        let parts = self.parts.iter();
-        let of_goals = parts.map(|part| (Some(part.goal), part.left.min(self.left)));
-        of_goals.chain([(None, self.left)])
+        let whole = self.whole.minor;
+        let of_goals = self.to_goals.iter();
+        let of_goals = of_goals.map(move |(goal, left)| (Some(*goal), left.minor.min(whole)));
+        of_goals.chain([(None, whole)])
     }
 }
 
@@ -324,17 +349,17 @@ fn charged(
         let nothing = || Charged {
             posted_on,
             currency: amount.currency,
-            left: 0,
-            of_bills: 0,
-            parts: Vec::new(),
+            whole: Left::default(),
+            to_none: Left::default(),
+            to_goals: Vec::new(),
         };
         let charge = charged
             .entry((transaction, category))
             .or_insert_with(nothing);
-        let minor = i128::from(amount.minor_units);
-        charge.of_bills += minor;
         if is_of_budgets {
-            charge.left += minor;
+            let minor = i128::from(amount.minor_units);
+            charge.to_none.minor += minor;
+            charge.to_none.of_bills += minor;
         }
     }
     let mut known: BTreeMap<ChargeId, i128> = BTreeMap::new();
@@ -348,17 +373,13 @@ fn charged(
         let id = one.category.map(|category| (one.transaction, category));
         let id = id.filter(|id| !known.contains_key(id));
         if let Some(charge) = id.and_then(|id| charged.get_mut(&id)) {
-            charge.left += i128::from(one.amount.minor_units);
+            charge.to_none.minor += i128::from(one.amount.minor_units);
         }
     }
     for (id, minor) in known {
         if let Some(charge) = charged.get_mut(&id) {
-            charge.left = minor;
+            charge.to_none.minor = minor;
         }
-    }
-    // What a split gave back is no part that can come back.
-    for charge in charged.values_mut() {
-        charge.left = charge.left.max(0);
     }
     let taken: BTreeMap<_, _> = goals
         .taken
@@ -371,19 +392,24 @@ fn charged(
         .filter(|one| one.spent.minor_units > 0)
     {
         if let Some(charge) = charged.get_mut(&(one.transaction, one.category)) {
-            let left = i128::from(one.spent.minor_units);
             let of_bills = taken.get(&one.part()).copied().unwrap_or(0);
-            charge.left += left;
-            charge.parts.push(PartOfGoal {
-                goal: one.goal,
-                left,
+            let part = Left {
+                minor: i128::from(one.spent.minor_units),
                 of_bills: i128::from(of_bills),
-            });
+            };
+            charge.to_goals.push((one.goal, part));
         }
     }
-    // The forecast may have less of a payment than bills took.
     for charge in charged.values_mut() {
-        charge.of_bills = charge.of_bills.min(charge.left);
+        let of_goals = charge.to_goals.iter_mut().map(|(_, part)| part);
+        for part in of_goals.chain([&mut charge.to_none]) {
+            // What a split gave back is no part that can come back, and the forecast may have less of a
+            // payment than bills took.
+            part.minor = part.minor.max(0);
+            part.of_bills = part.of_bills.min(part.minor);
+            charge.whole.minor += part.minor;
+            charge.whole.of_bills += part.of_bills;
+        }
     }
     charged
 }
@@ -412,7 +438,7 @@ fn filed_to_none(spent: &[SpentTransaction], charged: &BTreeMap<ChargeId, Charge
         category: id.1,
         currency: one.currency,
         posted_on: one.posted_on,
-        spent_minor: i64::try_from(one.left).unwrap_or(i64::MAX),
+        spent_minor: i64::try_from(one.whole.minor).unwrap_or(i64::MAX),
         possible_duplicate: false,
     });
     let rows = others.copied().chain(whole);
