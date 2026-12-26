@@ -130,8 +130,8 @@ struct World {
     covers: Vec<CoverInput>,
     /// The purchases that no opening knew of.
     late: BTreeSet<TransactionId>,
-    /// The day that openings knew of a purchase whose day the bank moved since.
-    was_on: BTreeMap<TransactionId, Date>,
+    /// The day, amount and category that openings knew of a purchase that is another or gone now.
+    was_on: BTreeMap<TransactionId, (Date, i64, CategoryId)>,
 }
 
 impl World {
@@ -167,37 +167,40 @@ impl World {
             covered_minor: covered,
             category: long[0].category,
             dated: long[0].dated,
-            on_budgets: BTreeMap::new(),
             held: Vec::new(),
         });
     }
 
     /// The openings with what each held, less what links gave of it to bills.
     fn openings_written(&self) -> Vec<BudgetOpening> {
+        let rows = self.stored.forecast.spent_transactions.iter();
+        let rows = rows.filter(|row| {
+            !self.late.contains(&row.transaction) && !self.was_on.contains_key(&row.transaction)
+        });
+        let as_now = rows.map(|row| {
+            let facts = (row.posted_on, row.spent_minor, row.category);
+            (row.transaction, facts)
+        });
+        let as_then = self.was_on.iter().map(|(&id, &facts)| (id, facts));
+        let known: Vec<_> = as_now.chain(as_then).collect();
         let mut openings = self.openings.clone();
         for opening in &mut openings {
             let Some(parts) = &mut opening.worked_out else {
                 continue;
             };
             let days = parts.dated.first_of_month()..opening.month.first_day();
-            for row in &self.stored.forecast.spent_transactions {
-                let was_on = self.was_on.get(&row.transaction);
-                let posted_on = was_on.copied().unwrap_or(row.posted_on);
-                if row.category != parts.category
-                    || self.late.contains(&row.transaction)
-                    || !days.contains(&posted_on)
-                {
+            for &(transaction, (posted_on, spent_minor, category)) in &known {
+                if category != parts.category || !days.contains(&posted_on) {
                     continue;
                 }
                 let links = self.stored.bills.links.iter();
-                let links = links.filter(|link| link.transaction == row.transaction);
+                let links = links.filter(|link| link.transaction == transaction);
                 let paid: i64 = links.map(|link| link.amount_minor).sum();
-                let counted_minor = row.spent_minor - paid;
-                *parts.on_budgets.entry(month_of(posted_on)).or_default() += counted_minor;
                 parts.held.push(HeldPurchase {
-                    transaction: row.transaction,
-                    posted_on,
-                    counted_minor,
+                    transaction,
+                    month: month_of(posted_on),
+                    spent_minor,
+                    counted_minor: spent_minor - paid,
                 });
             }
             parts.held.sort_by_key(|one| one.transaction);

@@ -50,20 +50,21 @@ pub struct OpeningParts {
     pub category: CategoryId,
     /// The occurrence its period began with, on whose month's first day the period begins.
     pub dated: Date,
-    /// What each earlier month of the period left to the budgets of the category, all of them.
-    /// A month that isn't here left nothing.
-    pub on_budgets: BTreeMap<CalendarMonth, i64>,
-    /// The purchases of the category in those months, by id, those that paid a bill too.
+    /// The purchases of the category in the earlier months of the period, by id, those that paid a
+    /// bill too.
     pub held: Vec<HeldPurchase>,
 }
 
-/// A purchase that an opening was worked out from.
+/// A purchase that an opening was worked out from, as it was known then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldPurchase {
     pub transaction: TransactionId,
-    /// The day it had then.
-    pub posted_on: Date,
-    /// What it left to the budgets of its category: nothing if it paid a bill, below 0 for a refund.
+    /// The month it was posted in.
+    pub month: CalendarMonth,
+    /// What it spent in the category by itself, before any bill, below 0 for a refund.
+    pub spent_minor: i64,
+    /// What it left to the budgets of the category, past what bills took: those of a month add up to
+    /// what the month left them.
     pub counted_minor: i64,
 }
 
@@ -117,7 +118,6 @@ pub fn budget_openings(input: &BucketsInput) -> Result<Vec<BudgetOpening>, Forec
                 covered_minor: money(covered, currency)?.minor_units,
                 category: one.category,
                 dated: one.dated,
-                on_budgets: on_budgets(record, one, *month)?,
                 held: held(record, one, *month)?,
             }),
         })
@@ -129,54 +129,55 @@ fn month_of(day: Date) -> Result<CalendarMonth, ForecastError> {
     CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange)
 }
 
-/// What each month of `one`'s period before `month` left to the budgets of its category.
-fn on_budgets(
-    record: &MonthsRecord,
-    one: &LongBudget,
-    month: CalendarMonth,
-) -> Result<BTreeMap<CalendarMonth, i64>, ForecastError> {
-    let mut found = BTreeMap::new();
-    let mut of = month_of(one.period.from)?;
-    while of < month {
-        let minor = record.on_budgets(of, (one.category, one.amount.currency));
-        if minor != 0 {
-            found.insert(of, money(minor, one.amount.currency)?.minor_units);
-        }
-        of = of.next();
-    }
-    Ok(found)
-}
-
-/// The purchases of `one`'s category from its first day up to `month`.
+/// The purchases of `one`'s category from its first day up to `month`. A bill settled as paid that no
+/// payment fits took from what its month spent: that comes off the month's purchases one by one.
 fn held(
     record: &MonthsRecord,
     one: &LongBudget,
     month: CalendarMonth,
 ) -> Result<Vec<HeldPurchase>, ForecastError> {
     let key = (one.category, one.amount.currency);
-    let mut found: BTreeMap<TransactionId, (Date, i128)> = BTreeMap::new();
     let days = one.period.from..month.first_day();
     let is_of_it = |row: &&SpentTransaction| {
         (row.category, row.currency) == key && days.contains(&row.posted_on)
     };
+    // What each spent, and what is left of that.
+    let mut found: BTreeMap<TransactionId, (CalendarMonth, i128, i128)> = BTreeMap::new();
     for row in record.rows.iter().filter(is_of_it) {
-        let of_one = found.entry(row.transaction).or_insert((row.posted_on, 0));
-        of_one.1 += i128::from(row.spent_minor);
+        let of_month = month_of(row.posted_on)?;
+        let (_, spent, left) = found.entry(row.transaction).or_insert((of_month, 0, 0));
+        *spent += i128::from(row.spent_minor);
+        *left = *spent;
     }
     for taken in record.taken.payments() {
         if (taken.category, taken.amount.currency) == key
-            && let Some(of_one) = found.get_mut(&taken.transaction)
+            && let Some((_, _, left)) = found.get_mut(&taken.transaction)
         {
-            of_one.1 -= i128::from(taken.amount.minor_units);
+            *left -= i128::from(taken.amount.minor_units);
         }
     }
-    let found = found.into_iter().map(|(transaction, (posted_on, minor))| {
-        Ok(HeldPurchase {
-            transaction,
-            posted_on,
-            counted_minor: money(minor, one.amount.currency)?.minor_units,
-        })
-    });
+    let mut claimed: BTreeMap<CalendarMonth, i128> = BTreeMap::new();
+    for (of_month, _, left) in found.values() {
+        *claimed.entry(*of_month).or_default() += left;
+    }
+    for (of_month, claimed) in &mut claimed {
+        *claimed -= record.on_budgets(*of_month, key);
+    }
+    let found = found
+        .into_iter()
+        .map(|(transaction, (month, spent, mut left))| {
+            if let Some(claimed) = claimed.get_mut(&month) {
+                let of_one = left.min(*claimed).max(0);
+                left -= of_one;
+                *claimed -= of_one;
+            }
+            Ok(HeldPurchase {
+                transaction,
+                month,
+                spent_minor: money(spent, one.amount.currency)?.minor_units,
+                counted_minor: money(left, one.amount.currency)?.minor_units,
+            })
+        });
     found.collect()
 }
 
@@ -241,11 +242,9 @@ pub fn long_budgets_read_from(
     month: CalendarMonth,
 ) -> Result<Option<CalendarMonth>, ForecastError> {
     let long = long_budgets(&input.items, month)?;
-    let first = long.iter().map(|one| since::read_from(input, one, month));
-    let first: Result<Vec<Date>, ForecastError> = first.collect();
-    let first = first?
-        .into_iter()
-        .chain(long.iter().map(|one| one.period.from));
+    let first = long
+        .iter()
+        .map(|one| since::read_from(input, one, month).min(one.period.from));
     first.min().map(month_of).transpose()
 }
 

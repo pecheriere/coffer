@@ -12,27 +12,17 @@ ALTER TABLE budget_openings ADD COLUMN category_id TEXT REFERENCES categories (i
 ALTER TABLE budget_openings ADD COLUMN dated_on TEXT
     CHECK ((dated_on IS NULL) = (amount_minor IS NULL));
 
--- What each earlier month of its period left to the budgets of the category, below 0 when more came
--- back than was spent. A month that left nothing has no row.
-CREATE TABLE budget_opening_months (
-    item_id TEXT NOT NULL,
-    month TEXT NOT NULL,
-    of_month TEXT NOT NULL CHECK (of_month < month),
-    minor_units INTEGER NOT NULL,
-    PRIMARY KEY (item_id, month, of_month),
-    FOREIGN KEY (item_id, month) REFERENCES budget_openings (item_id, month) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
-
--- The purchases an opening held, each with the day it had then and what it left to budgets: 0 when it
--- paid a bill. One that isn't here came later and counts on top of the opening. A merge hands them on
--- to the purchase it keeps.
+-- The purchases an opening held, as they were known then: the month each was posted in, what it spent
+-- in the category by itself, and what it left to budgets past what bills took. One that isn't here
+-- came later and counts on top of the opening. One that is another now, or gone, takes off what it
+-- counted, so transaction_id names no table: a deleted transaction keeps its row here.
 CREATE TABLE budget_opening_purchases (
     item_id TEXT NOT NULL,
     month TEXT NOT NULL,
-    transaction_id TEXT NOT NULL REFERENCES transactions (id) ON DELETE CASCADE,
-    posted_on TEXT NOT NULL,
+    transaction_id TEXT NOT NULL,
+    of_month TEXT NOT NULL CHECK (of_month < month),
+    spent_minor INTEGER NOT NULL,
     counted_minor INTEGER NOT NULL,
     PRIMARY KEY (item_id, month, transaction_id),
     FOREIGN KEY (item_id, month) REFERENCES budget_openings (item_id, month) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX budget_opening_purchases_by_transaction ON budget_opening_purchases (transaction_id);

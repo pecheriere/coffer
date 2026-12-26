@@ -3,10 +3,8 @@
 //! into the month of the upgrade. An item leaves the list in the transaction that writes what was
 //! worked out for it, so the job goes on from the list wherever it was stopped.
 
-use std::collections::BTreeMap;
-
 use coffer_domain::forecast::{BudgetOpening, HeldPurchase, OpeningParts};
-use coffer_domain::ids::{PlannedItemId, TransactionId};
+use coffer_domain::ids::PlannedItemId;
 use coffer_domain::money::{Currency, Money};
 use coffer_domain::plan::CalendarMonth;
 use sqlx::SqliteConnection;
@@ -72,26 +70,88 @@ impl Store {
         Ok(found)
     }
 
-    /// What each budget carried into the month of the upgrade, by item.
+    /// [`StoreTx::budget_openings`], in a read of its own.
+    ///
+    /// # Errors
+    ///
+    /// As that one's.
+    pub async fn budget_openings(&self) -> Result<Vec<BudgetOpening>, StoreError> {
+        self.begin_read().await?.budget_openings().await
+    }
+}
+
+fn opening_parts(row: &SqliteRow) -> Result<OpeningParts, StoreError> {
+    let held = text_opt(row, "held")?.unwrap_or_default();
+    let held = held.split_terminator(';').map(|one| {
+        let mut words = one.split(' ');
+        Some(HeldPurchase {
+            transaction: words.next()?.parse().ok()?,
+            month: words.next()?.parse().ok()?,
+            spent_minor: words.next()?.parse().ok()?,
+            counted_minor: words.next()?.parse().ok()?,
+        })
+    });
+    let held: Option<Vec<HeldPurchase>> = held.collect();
+    let mut held = held.ok_or_else(|| corrupt("a purchase that an opening held"))?;
+    held.sort_unstable_by_key(|one| one.transaction);
+    Ok(OpeningParts {
+        amount_minor: int(row, "amount_minor")?,
+        covered_minor: int(row, "covered_minor")?,
+        category: parsed(row, "category_id")?,
+        dated: parsed(row, "dated_on")?,
+        held,
+    })
+}
+
+/// Writes the purchases that `opening` held, in one statement: they may be thousands, and other
+/// writes wait meanwhile.
+async fn put_held(
+    conn: &mut SqliteConnection,
+    opening: &BudgetOpening,
+    held: &[HeldPurchase],
+) -> Result<(), StoreError> {
+    // Ids, months and integers hold nothing that JSON escapes.
+    let held = held.iter().map(|one| {
+        format!(
+            "[\"{}\",\"{}\",{},{}]",
+            one.transaction, one.month, one.spent_minor, one.counted_minor
+        )
+    });
+    let held: Vec<String> = held.collect();
+    sqlx::query(
+        "INSERT INTO budget_opening_purchases \
+         (item_id, month, transaction_id, of_month, spent_minor, counted_minor) \
+         SELECT ?1, ?2, json_extract(one.value, '$[0]'), json_extract(one.value, '$[1]'), \
+         json_extract(one.value, '$[2]'), json_extract(one.value, '$[3]') \
+         FROM json_each(?3) AS one",
+    )
+    .bind(opening.item.to_string())
+    .bind(opening.month.to_string())
+    .bind(format!("[{}]", held.join(",")))
+    .execute(conn)
+    .await
+    .map_err(StoreError::from_sqlx)?;
+    Ok(())
+}
+
+impl StoreTx {
+    /// What each budget carried into the month of the upgrade, by item, as this transaction sees it.
     ///
     /// # Errors
     ///
     /// Backend failures, or a row that no longer parses.
-    pub async fn budget_openings(&self) -> Result<Vec<BudgetOpening>, StoreError> {
+    pub async fn budget_openings(&mut self) -> Result<Vec<BudgetOpening>, StoreError> {
         // What each held comes as one text: a row for each of thousands takes several times as long.
         let rows = sqlx::query(
             "SELECT item_id, month, minor_units, currency, amount_minor, covered_minor, \
              category_id, dated_on, amount_minor IS NOT NULL AS is_worked_out, \
-             (SELECT group_concat(m.of_month || ' ' || m.minor_units, ';') \
-              FROM budget_opening_months AS m \
-              WHERE m.item_id = o.item_id AND m.month = o.month) AS on_budgets, \
-             (SELECT group_concat(p.transaction_id || ' ' || p.posted_on || ' ' \
-                 || p.counted_minor, ';') \
+             (SELECT group_concat(p.transaction_id || ' ' || p.of_month || ' ' \
+                 || p.spent_minor || ' ' || p.counted_minor, ';') \
               FROM budget_opening_purchases AS p \
               WHERE p.item_id = o.item_id AND p.month = o.month) AS held \
              FROM budget_openings AS o ORDER BY item_id, month",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.tx)
         .await
         .map_err(StoreError::from_sqlx)?;
         let read = rows.iter().map(|row| {
@@ -113,76 +173,7 @@ impl Store {
         });
         read.collect()
     }
-}
 
-fn opening_parts(row: &SqliteRow) -> Result<OpeningParts, StoreError> {
-    let on_budgets = text_opt(row, "on_budgets")?.unwrap_or_default();
-    let on_budgets = on_budgets.split_terminator(';').map(|one| {
-        let (month, minor) = one.split_once(' ')?;
-        Some((month.parse().ok()?, minor.parse().ok()?))
-    });
-    let on_budgets: Option<BTreeMap<CalendarMonth, i64>> = on_budgets.collect();
-    let held = text_opt(row, "held")?.unwrap_or_default();
-    let held = held.split_terminator(';').map(|one| {
-        let mut words = one.split(' ');
-        Some(HeldPurchase {
-            transaction: words.next()?.parse().ok()?,
-            posted_on: words.next()?.parse().ok()?,
-            counted_minor: words.next()?.parse().ok()?,
-        })
-    });
-    let held: Option<Vec<HeldPurchase>> = held.collect();
-    let mut held = held.ok_or_else(|| corrupt("a purchase that an opening held"))?;
-    held.sort_unstable_by_key(|one| one.transaction);
-    Ok(OpeningParts {
-        amount_minor: int(row, "amount_minor")?,
-        covered_minor: int(row, "covered_minor")?,
-        category: parsed(row, "category_id")?,
-        dated: parsed(row, "dated_on")?,
-        on_budgets: on_budgets.ok_or_else(|| corrupt("a month that an opening held"))?,
-        held,
-    })
-}
-
-/// Writes what the opening of `item` in `month` was worked out from, beside its row. Each table takes
-/// one statement: an opening may hold thousands of purchases, and other writes wait meanwhile.
-async fn put_opening_parts(
-    conn: &mut SqliteConnection,
-    opening: &BudgetOpening,
-    parts: &OpeningParts,
-) -> Result<(), StoreError> {
-    // Months, ids, days and integers hold nothing that JSON escapes.
-    let months = parts.on_budgets.iter();
-    let months: Vec<String> = months
-        .map(|(month, minor)| format!("[\"{month}\",{minor}]"))
-        .collect();
-    let held = parts.held.iter().map(|one| {
-        format!(
-            "[\"{}\",\"{}\",{}]",
-            one.transaction, one.posted_on, one.counted_minor
-        )
-    });
-    let held: Vec<String> = held.collect();
-    let months_sql = "INSERT INTO budget_opening_months (item_id, month, of_month, minor_units) \
-         SELECT ?1, ?2, json_extract(one.value, '$[0]'), json_extract(one.value, '$[1]') \
-         FROM json_each(?3) AS one";
-    let held_sql = "INSERT INTO budget_opening_purchases \
-         (item_id, month, transaction_id, posted_on, counted_minor) \
-         SELECT ?1, ?2, json_extract(one.value, '$[0]'), json_extract(one.value, '$[1]'), \
-         json_extract(one.value, '$[2]') FROM json_each(?3) AS one";
-    for (sql, rows) in [(months_sql, months), (held_sql, held)] {
-        sqlx::query(sql)
-            .bind(opening.item.to_string())
-            .bind(opening.month.to_string())
-            .bind(format!("[{}]", rows.join(",")))
-            .execute(&mut *conn)
-            .await
-            .map_err(StoreError::from_sqlx)?;
-    }
-    Ok(())
-}
-
-impl StoreTx {
     /// The place of the newest audit entry, 0 without any. Every change but a fetched exchange rate
     /// and the daily net worth writes one in its own transaction, and none is ever deleted: while
     /// this stays the same, so does all that people and syncs wrote.
@@ -283,34 +274,9 @@ impl StoreTx {
         .map_err(StoreError::from_sqlx)?;
         let is_new = result.rows_affected() == 1;
         if let Some(parts) = parts.filter(|_| is_new) {
-            put_opening_parts(&mut self.tx, opening, parts).await?;
+            put_held(&mut self.tx, opening, &parts.held).await?;
         }
         Ok(is_new)
-    }
-
-    /// Has the openings that held `duplicate` hold `target`, into which it is about to be merged: they
-    /// are one purchase, which counts once. One that held both keeps what each left.
-    ///
-    /// # Errors
-    ///
-    /// Backend failures, including a `target` that does not exist.
-    pub async fn openings_follow_merge(
-        &mut self,
-        duplicate: TransactionId,
-        target: TransactionId,
-    ) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO budget_opening_purchases \
-             (item_id, month, transaction_id, posted_on, counted_minor) \
-             SELECT item_id, month, ?, posted_on, counted_minor FROM budget_opening_purchases \
-             WHERE transaction_id = ? ON CONFLICT DO NOTHING",
-        )
-        .bind(target.to_string())
-        .bind(duplicate.to_string())
-        .execute(&mut *self.tx)
-        .await
-        .map_err(StoreError::from_sqlx)?;
-        Ok(())
     }
 
     /// Takes the budgets that never were a bill off the list, once their openings are written: they

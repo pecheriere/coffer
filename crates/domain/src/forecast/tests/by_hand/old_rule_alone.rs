@@ -193,11 +193,11 @@ fn a_quarters_opening_is_what_the_old_rule_left() {
             covered_minor: -100,
             category: shared,
             dated: date(2026, 10, 1),
-            on_budgets: BTreeMap::from([(october, 200)]),
             held: vec![crate::forecast::HeldPurchase {
                 transaction: input.spent_transactions[0].transaction,
-                posted_on: date(2026, 10, 12),
-                counted_minor: 250,
+                month: october,
+                spent_minor: 250,
+                counted_minor: 200,
             }],
         }),
     };

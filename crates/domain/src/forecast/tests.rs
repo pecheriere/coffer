@@ -130,9 +130,12 @@ fn household() -> ForecastInput {
 fn with_cover_months(input: ForecastInput) -> ForecastInput {
     let from = covers_read_from(&input.items, &input.covers, input.as_of, input.today).unwrap();
     let record = from.map(|from| {
+        // Openings may need older months than the covers do.
+        let month = CalendarMonth::of(input.as_of).unwrap();
+        let openings_from = super::long_budgets_read_from(&input, month).unwrap();
         record_months(MonthsInput {
             today: input.today,
-            from,
+            from: openings_from.map_or(from, |first| first.min(from)),
             through: CalendarMonth::of(input.today).unwrap(),
             items: input.items.clone(),
             spent_transactions: input.spent_transactions.clone(),

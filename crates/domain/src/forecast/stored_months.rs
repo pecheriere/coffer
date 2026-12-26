@@ -17,12 +17,35 @@ use crate::bills::Bills;
 use crate::ids::{CategoryId, TransactionId};
 use crate::plan::CalendarMonth;
 
-/// What each month left to the budgets of a category and currency, below 0 where more came back than
-/// was spent.
-pub(super) type LeftByMonth = BTreeMap<(CalendarMonth, PoolKey), i128>;
+/// What the months and their purchases left to the budgets of each category and currency.
+pub(super) struct StoredMonths {
+    left: BTreeMap<(CalendarMonth, PoolKey), i128>,
+    purchases: BTreeMap<(TransactionId, PoolKey), KnownPurchase>,
+}
 
-/// The month of each transaction and what it left to the budgets of a category and currency.
-pub(super) type LeftOfEach = BTreeMap<(TransactionId, PoolKey), (CalendarMonth, i128)>;
+/// What is known now of a transaction in one category.
+pub(super) struct KnownPurchase {
+    pub(super) month: CalendarMonth,
+    /// What it spent by itself, before any bill.
+    pub(super) spent: i128,
+    /// What bills leave of that to budgets.
+    pub(super) left: i128,
+}
+
+impl StoredMonths {
+    /// What `month` left to the budgets of `key`, below 0 where more came back than was spent.
+    pub(super) fn left_in(&self, month: CalendarMonth, key: PoolKey) -> i128 {
+        self.left.get(&(month, key)).copied().unwrap_or_default()
+    }
+
+    pub(super) fn purchase(
+        &self,
+        transaction: TransactionId,
+        key: PoolKey,
+    ) -> Option<&KnownPurchase> {
+        self.purchases.get(&(transaction, key))
+    }
+}
 
 /// What each month of `record` through that of `input.as_of` left to its budgets. `None` where
 /// `input` goes by the old rule, for which the record itself says it.
@@ -32,22 +55,20 @@ pub(super) type LeftOfEach = BTreeMap<(TransactionId, PoolKey), (CalendarMonth, 
 pub(super) fn left_by_stored_bills(
     input: &ForecastInput,
     record: &MonthsRecord,
-) -> Result<Option<LeftByMonth>, ForecastError> {
+) -> Result<Option<StoredMonths>, ForecastError> {
     let BillsSource::HandedIn(bills) = &input.bills else {
         return Ok(None);
     };
     let last = month_of(input.as_of)?;
     let is_running = last == month_of(input.today)?;
 
-    let through = if is_running {
-        last.first_day().yesterday().unwrap_or(Date::MIN)
-    } else {
-        input.as_of
-    };
-    let rows = record.rows.iter().filter(|row| row.posted_on <= through);
-    let mut left = LeftByMonth::new();
-    for ((_, key), (month, of_one)) in left_of_each(bills, rows)? {
-        *left.entry((month, key)).or_default() += of_one;
+    let rows = record.rows.iter();
+    let purchases = known_purchases(bills, rows.filter(|row| row.posted_on <= input.as_of))?;
+    let mut left = BTreeMap::new();
+    for ((_, key), known) in &purchases {
+        if !is_running || known.month < last {
+            *left.entry((known.month, *key)).or_default() += known.left;
+        }
     }
     if is_running {
         for (key, spent) in spent_beside_stored_bills(input, last, input.as_of) {
@@ -55,39 +76,36 @@ pub(super) fn left_by_stored_bills(
             left.insert((last, key), spent - taken);
         }
     }
-    Ok(Some(left))
+    Ok(Some(StoredMonths { left, purchases }))
 }
 
-/// The month of each transaction of `rows` and what `bills` leave of it to the budgets of a category.
-///
-/// # Errors
-/// [`ForecastError::OutOfRange`] when a day has no calendar month.
-pub(super) fn left_of_each<'a>(
+/// The transactions of `rows` in each category, with what `bills` leave of them.
+fn known_purchases<'a>(
     bills: &Bills,
     rows: impl Iterator<Item = &'a SpentTransaction>,
-) -> Result<LeftOfEach, ForecastError> {
-    let mut left = LeftOfEach::new();
+) -> Result<BTreeMap<(TransactionId, PoolKey), KnownPurchase>, ForecastError> {
+    let mut purchases = BTreeMap::new();
     for row in rows {
-        let month = month_of(row.posted_on)?;
-        let of_row = left.entry((row.transaction, (row.category, row.currency)));
-        of_row.or_insert((month, 0)).1 += i128::from(row.spent_minor);
-    }
-    if left.is_empty() {
-        return Ok(left);
+        let new = KnownPurchase {
+            month: month_of(row.posted_on)?,
+            spent: 0,
+            left: 0,
+        };
+        let key = (row.transaction, (row.category, row.currency));
+        purchases.entry(key).or_insert(new).spent += i128::from(row.spent_minor);
     }
     let mut taken: BTreeMap<(TransactionId, CategoryId), i128> = BTreeMap::new();
     for one in bills.taken().payments() {
         let of_payment = taken.entry((one.transaction, one.category)).or_default();
         *of_payment += i128::from(one.amount.minor_units);
     }
-    for ((transaction, key), (_, spent)) in &mut left {
+    for ((transaction, key), known) in &mut purchases {
         // A bill can't take what the month never counted, as of a payment on an account left out.
         let taken = taken.get(&(*transaction, key.0)).copied();
-        *spent -= taken
-            .unwrap_or_default()
-            .clamp((*spent).min(0), (*spent).max(0));
+        let taken = taken.unwrap_or_default();
+        known.left = known.spent - taken.clamp(known.spent.min(0), known.spent.max(0));
     }
-    Ok(left)
+    Ok(purchases)
 }
 
 fn month_of(day: Date) -> Result<CalendarMonth, ForecastError> {

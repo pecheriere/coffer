@@ -2,7 +2,6 @@
 //! coffer 0.5.0 left it to the rows that are written, and the rows a database of development has from
 //! before they said what they were worked out from.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -87,10 +86,10 @@ fn opening(item: &str, left: i64, parts: Option<(i64, i64)>) -> BudgetOpening {
                 covered_minor,
                 category: id("-00000000002").parse().unwrap(),
                 dated: jiff::civil::date(2026, 10, 1),
-                on_budgets: BTreeMap::from([("2026-10".parse().unwrap(), spent)]),
                 held: vec![HeldPurchase {
                     transaction: id("-00000000003").parse().unwrap(),
-                    posted_on: jiff::civil::date(2026, 10, 12),
+                    month: "2026-10".parse().unwrap(),
+                    spent_minor: spent,
                     counted_minor: spent,
                 }],
             }

@@ -22,7 +22,19 @@ impl World {
     /// `amount` spent on `on`, which the openings knew of on `was_on`.
     fn moved(&mut self, was_on: Date, on: Date, amount: i64, category: CategoryId) {
         let transaction = self.stored.spend(on, usd(amount), category);
-        self.was_on.insert(transaction, was_on);
+        self.was_on.insert(transaction, (was_on, amount, category));
+    }
+
+    /// `was` spent on 12 October as the openings knew it, which is `now` in the category `filed`.
+    fn corrected(&mut self, (was, category): (i64, CategoryId), (now, filed): (i64, CategoryId)) {
+        let transaction = self.stored.spend(OCT_12, usd(now), filed);
+        self.was_on.insert(transaction, (OCT_12, was, category));
+    }
+
+    /// `amount` spent on 12 October, which the openings held and nothing says any more.
+    fn gone(&mut self, amount: i64, category: CategoryId) {
+        let gone = (OCT_12, amount, category);
+        self.was_on.insert(TransactionId::new(), gone);
     }
 
     /// Asserts what `item` planned, spent, has left and is over by, and that today's rule, which
@@ -35,6 +47,108 @@ impl World {
         });
         assert_eq!(by_the_old_rule.figures(item), expected, "{case}: today");
     }
+}
+
+/// Asserts that the garden, whose opening had `opened` of its 1,000, has `left` now that the
+/// purchases of `since` are known.
+fn has_left(opened: i64, left: i64, since: impl FnOnce(&mut World, CategoryId)) {
+    let category = CategoryId::new();
+    let garden = garden(category);
+    let mut world = World::on(AS_OF, &[&garden]);
+    world.open_from(&garden, [1_000, 0, opened]);
+    since(&mut world, category);
+    world.has(&garden, [1_000, 1_000 - left, left, 0], "the garden");
+}
+
+#[test]
+fn a_held_purchase_raised_from_80_to_800_leaves_200() {
+    has_left(920, 200, |world, of| world.corrected((80, of), (800, of)));
+}
+
+/// So does one that is marked as a transfer: nothing spends it any more.
+#[test]
+fn a_held_purchase_that_is_deleted_gives_back_what_it_counted() {
+    has_left(920, 1_000, |world, of| world.gone(80, of));
+}
+
+/// And one merged into another that came late.
+#[test]
+fn a_held_purchase_listed_again_under_a_new_id_counts_once() {
+    has_left(920, 920, |world, of| {
+        world.gone(80, of);
+        world.late(OCT_12, 80, of);
+    });
+}
+
+#[test]
+fn two_held_purchases_merged_into_one_leave_920() {
+    has_left(840, 920, |world, of| {
+        world.stored.spend(OCT_12, usd(80), of);
+        world.gone(80, of);
+    });
+}
+
+/// Merged after the opening held both, or before, when it held one.
+#[test]
+fn two_purchases_taken_apart_again_leave_840() {
+    has_left(840, 840, |world, of| {
+        world.stored.spend(OCT_12, usd(80), of);
+        world.stored.spend(OCT_31, usd(80), of);
+    });
+    has_left(920, 840, |world, of| {
+        world.stored.spend(OCT_12, usd(80), of);
+        world.late(OCT_31, 80, of);
+    });
+}
+
+#[test]
+fn a_held_purchase_filed_elsewhere_is_not_the_gardens() {
+    has_left(920, 1_000, |world, of| {
+        world.corrected((80, of), (80, CategoryId::new()));
+    });
+}
+
+#[test]
+fn a_held_purchase_split_with_another_category_leaves_950() {
+    has_left(920, 950, |world, of| {
+        world.corrected((80, of), (50, of));
+        world.stored.spend(OCT_12, usd(30), CategoryId::new());
+    });
+}
+
+/// 250 were spent and 80 came back. The refund goes, becomes 100, or is of November, which spent 90.
+#[test]
+fn a_held_refund_follows_what_it_is_now() {
+    has_left(830, 750, |world, of| {
+        world.stored.spend(OCT_12, usd(250), of);
+        world.gone(-80, of);
+    });
+    has_left(830, 850, |world, of| {
+        world.stored.spend(OCT_12, usd(250), of);
+        world.corrected((-80, of), (-100, of));
+    });
+    has_left(830, 740, |world, of| {
+        world.stored.spend(OCT_12, usd(250), of);
+        world.stored.spend(NOV_9, usd(90), of);
+        world.moved(OCT_31, NOV_1, -80, of);
+    });
+}
+
+/// The old rule had 400 count on the garden, which a link gives to a hedge now. What the opening
+/// says stands: the purchase is what it was.
+#[test]
+fn a_held_purchase_that_a_link_gives_to_a_bill_stays_as_the_opening_says() {
+    let category = CategoryId::new();
+    let garden = garden(category);
+    let hedge = one_off("Hedge", usd(400), OCT_12, category);
+    let mut world = World::on(AS_OF, &[&garden]);
+    world.stored.bill(&[&hedge], OCT_1);
+    world.open_from(&garden, [1_000, 0, 600]);
+    world.stored.pay(OCT_12, &hedge, OCT_12);
+    let mut input = world.input();
+    let parts = input.openings[0].worked_out.as_mut().unwrap();
+    parts.held[0].counted_minor = 400;
+    assert_eq!(Said::by(input).figures(&garden), [1_000, 400, 600, 0]);
 }
 
 /// Monthly, so it fills before the garden does.
