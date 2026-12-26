@@ -503,7 +503,11 @@ mod properties {
             let planned = household.forecast.items.iter();
             for item in planned.filter(|item| item.spending != Some(PlanSpending::Budget)) {
                 for on in item.occurrences(OWED_FROM, through) {
-                    prop_assert!(bills.get(BillId { item: id_of(item), on }).is_some());
+                    let bill = bills.get(BillId {
+                        item: super::id(item),
+                        on,
+                    });
+                    prop_assert!(bill.is_some());
                 }
             }
 
@@ -529,10 +533,6 @@ mod properties {
             let late = bills.iter().filter(|bill| bill.id.on < as_of);
             prop_assert_eq!(unpaid, late.map(|bill| bill.held_minor).sum::<i64>());
         }
-    }
-
-    fn id_of(item: &ItemInput) -> crate::ids::PlannedItemId {
-        super::id(item)
     }
 }
 
