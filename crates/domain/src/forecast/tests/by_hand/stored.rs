@@ -1,6 +1,8 @@
 //! What a forecast says of the bills as they are stored: [`stored_bills`] builds them, and every
 //! reader takes them. What is expected is worked out by hand from the dates and amounts here.
 
+use std::collections::BTreeMap;
+
 use jiff::ToSpan;
 use jiff::civil::{Date, date};
 
@@ -135,16 +137,20 @@ impl Stored {
     pub(super) fn input(&self) -> ForecastInput {
         let month = self.forecast.as_of.first_of_month()..=self.forecast.as_of;
         let rows = self.forecast.spent_transactions.iter();
-        let of_month = rows.filter(|row| month.contains(&row.posted_on));
+        let mut spent: BTreeMap<_, i64> = BTreeMap::new();
+        for row in rows.filter(|row| month.contains(&row.posted_on)) {
+            *spent.entry((row.category, row.currency)).or_default() += row.spent_minor;
+        }
+        let spent = spent.into_iter();
+        let spent = spent.map(|((category, currency), minor)| CategorySpent {
+            category,
+            currency,
+            // The store gives no less, though more may have come back.
+            spent_minor: minor.max(0),
+        });
         ForecastInput {
             bills: BillsSource::HandedIn(std::sync::Arc::new(self.build().unwrap())),
-            category_spent: of_month
-                .map(|row| CategorySpent {
-                    category: row.category,
-                    currency: row.currency,
-                    spent_minor: row.spent_minor,
-                })
-                .collect(),
+            category_spent: spent.collect(),
             ..self.forecast.clone()
         }
     }
