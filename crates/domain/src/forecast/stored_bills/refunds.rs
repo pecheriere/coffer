@@ -45,6 +45,9 @@ impl Refunds {
         let rows = with_older(spent, &taken);
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by_key(|&at| (rows[at].posted_on, rows[at].transaction));
+        // What a linked split gave back is a part of that payment, and undoes no other.
+        let is_of_a_bill = |row: &SpentTransaction| is_closed.contains_key(&row.transaction);
+        order.retain(|&at| rows[at].spent_minor >= 0 || !is_of_a_bill(&rows[at]));
         let Refunded {
             uncounted, undone, ..
         } = after_refunds(&rows, &order, |_| Date::MIN);
