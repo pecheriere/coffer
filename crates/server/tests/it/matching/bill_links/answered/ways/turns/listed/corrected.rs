@@ -517,7 +517,12 @@ impl Kept {
         for link in follow.of(bill) {
             let may_go = fallen.contains(&link.transaction)
                 || had.left_out.contains(&link.transaction) && self.may_let_go(link, now, has);
-            let stays = has.links.contains(link) || may_go;
+            // One whose bill has no day any more is free to pay another bill that the turn opened (§7).
+            let mut links = has.links.iter();
+            let pays_another = !is.days.contains(&bill.on)
+                && is_coffers(link)
+                && links.any(|one| one.transaction == link.transaction && one.bill != bill);
+            let stays = has.links.contains(link) || may_go || pays_another;
             assert!(stays, "a bank's correction took or changed a link");
         }
         let Some((before, now)) = bills else {
@@ -598,7 +603,17 @@ impl Kept {
         let closes = has.of(bill).any(|link| link.closes && is_coffers(link));
         let is_idle = is.idle().any(|link| day(&link["due_on"]) == bill.on);
         let stays_closed = is_sure && !is_another && !is_idle && closes && is_closed(now);
-        assert!(!stays_closed, "next to nothing closes a bill");
+        // Opened, it costs what is planned now, and of that the same may be enough to close it anew (§5).
+        let cost = costs(now);
+        let has_paid: i64 = has.paid_of(bill).values().sum();
+        let is_closed_anew = cost != self.costs
+            && cost == is.planned[&bill.on.first_of_month()]
+            && cost.currency == "USD"
+            && has_paid * 100 >= cost.minor * LEAST_PERCENT;
+        assert!(
+            !stays_closed || is_closed_anew,
+            "next to nothing closes a bill"
+        );
         true
     }
 
