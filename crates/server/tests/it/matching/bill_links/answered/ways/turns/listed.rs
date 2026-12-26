@@ -217,6 +217,13 @@ impl State {
         }
     }
 
+    /// Whether the bill of `line` comes to as much again as before the write that `line` is of.
+    fn is_owed_as_before(&self, line: &Line) -> bool {
+        let on = in_month(&self.days, line.on).get(line.place).copied();
+        let now = on.and_then(|on| self.bills.get(&on));
+        now.is_some_and(|now| now.comes_to.is_at_least(&line.before))
+    }
+
     /// The links to bills that count for nothing.
     fn idle(&self) -> impl Iterator<Item = &Value> {
         let links = self.said["links_not_counted"]["shown"].as_array();
@@ -390,6 +397,40 @@ async fn a_move_west_lists_nothing() {
     members_words_stand(false, false, turns).await;
 }
 
+/// Nothing pays a rent of about 1,000 once Alice took its name off. The agent says that it is paid
+/// outside, so it is owed for less: 1,000 before and nothing after. Then it says that the 100 of the
+/// 16th paid it, and that only the bills after it are paid outside. That is still less, until it moves
+/// the household to where it is the 15th: the 100 pay nothing there, and all of the 1,000 are owed again.
+///
+/// By the day alone that is nobody's write, so the line stays. Once 800 are planned, the bill has kept
+/// an amount of its own, and an item paid outside with such a bill is looked at as the zone changes:
+/// that write reaches the bill, so the line is over (§6).
+#[tokio::test]
+async fn a_move_west_ends_a_line_only_if_it_reaches_the_bill() {
+    let (links, typed_in) = (0, 2);
+    let begin = [
+        turn(MARKS, 0, 0, false),
+        turn(TAKES_THE_NAME_OFF, 0, 0, false),
+        // From the day of the first bill on, and from the day after it.
+        turn(PAID_OUTSIDE, 0, 2, true),
+        turn(links, typed_in, 0, true),
+        turn(PAID_OUTSIDE, 0, 0, true),
+    ];
+    let plans_800 = turn(COSTS_ABOUT_WHAT_IS_PAID, 0, 0, true);
+    let west = turn(MOVES_WEST, 0, 0, true);
+    for (name, then, lines) in [
+        ("before", vec![plans_800.clone()], 1),
+        ("by the day alone", vec![west.clone()], 1),
+        ("by a write", vec![plans_800, west], 0),
+    ] {
+        let turns = [&begin[..], &then[..]].concat();
+        let home = members_words_stand(false, false, turns).await;
+        let page = read(&home.rent, "/api/v1/bills?limit=200").await;
+        let listed = all(&page["lowered_by_agents"]["shown"]).len();
+        assert_eq!(listed, lines, "{name}");
+    }
+}
+
 /// The agent pauses the rent, of which Alice skipped November, and refuses a payment of it. What
 /// Alice says then is refused, so the line stays.
 #[tokio::test]
@@ -514,12 +555,19 @@ impl Listed {
     ) {
         // What a bill comes to by the calendar alone is nobody's write: a change of the zone lists
         // nothing, and the bills as they are then are what the next turn is held against.
+        // Only an item that is paid outside may be looked at for it, if a bill of it kept its amount,
+        // and then the line of one that is owed again may be over.
+        let mut lines = std::mem::take(&mut self.lines);
+        let is = self.is(item);
         if [MOVES_WEST, MOVES_EAST].contains(&one.kind) {
+            let may_be_reached = !is.said["paid_outside"].is_null();
+            for line in lines.iter_mut().filter(|line| line.item == item) {
+                line.may_be_over = may_be_reached && is.is_owed_as_before(line);
+            }
+            self.lines = lines;
             return;
         }
         let is_a_members = !one.by_agent && !one.is_a_banks();
-        let mut lines = std::mem::take(&mut self.lines);
-        let is = self.is(item);
         let is_touched = !was.is_shown_as(is) || had.is_reached(&self.payments, item);
         // A bank that says again what it said has nothing written.
         let is_nothing = !is_touched && one.is_a_banks() && had.are_as(&self.payments);
@@ -528,10 +576,7 @@ impl Listed {
             if line.item != item {
                 return true;
             }
-            let on = in_month(&is.days, line.on).get(line.place).copied();
-            let now = on.and_then(|on| is.bills.get(&on));
-            let is_back = now.is_some_and(|now| now.comes_to.is_at_least(&line.before));
-            if is_back && !is_nothing {
+            if is.is_owed_as_before(line) && !is_nothing {
                 let to = if is_touched {
                     &mut back
                 } else {

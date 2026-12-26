@@ -111,6 +111,47 @@ fn turns_ahead() -> impl Strategy<Value = Vec<Move>> {
     })
 }
 
+/// The rent is about 1,000, so the bank's 500 and 300 both close it for less. One is dated later and
+/// back, and meanwhile somebody links the 100 to it: the other closed it all along, so what is linked
+/// since takes nothing away. Or both are dated later, and back one after the other: neither is new to
+/// the bill as the other comes back. Then come the turns there are.
+fn closed_for_less_for_a_while() -> impl Strategy<Value = Vec<Move>> {
+    let (links, typed_in) = (0, 2);
+    let turns_of = move |payment: usize, are_both: bool, is_first_back: bool| {
+        let other = 1 - payment;
+        let (later, back) = (bank::DATES_LATER, bank::DATES_BACK);
+        if !are_both {
+            return vec![(later, payment), (links, typed_in), (back, payment)];
+        }
+        let [first, last] = if is_first_back {
+            [payment, other]
+        } else {
+            [other, payment]
+        };
+        vec![
+            (later, payment),
+            (later, other),
+            (back, first),
+            (back, last),
+        ]
+    };
+    let drawn = (0..2_usize, any::<bool>(), any::<bool>(), any::<[bool; 2]>());
+    (drawn, turns_ahead()).prop_map(
+        move |((payment, are_both, is_first_back, [marks, says]), turns)| {
+            let begin = turns_of(payment, are_both, is_first_back).into_iter();
+            let begin = begin.map(|(kind, payment)| (kind, payment, says && kind == links));
+            let begin = std::iter::once((MARKS, 0, marks)).chain(begin);
+            let begin = begin.map(|(kind, payment, by_agent)| Move {
+                kind,
+                payment,
+                on: 0,
+                by_agent,
+            });
+            begin.chain(turns).collect()
+        },
+    )
+}
+
 impl Household {
     /// The state, the amount, what is paid and what is left of the first bill of November.
     async fn of_november(&self) -> Value {
@@ -354,5 +395,13 @@ proptest! {
         (is_over, turns) in (any::<bool>(), turns_ahead())
     ) {
         hold(true, is_over, turns);
+    }
+
+    /// Of a rent that is approximate, monthly or weekly, in November.
+    #[test]
+    fn no_turn_of_an_agents_changes_a_members_word_on_bills_closed_for_less_paid_ahead(
+        (is_weekly, turns) in (any::<bool>(), closed_for_less_for_a_while())
+    ) {
+        hold(is_weekly, false, turns);
     }
 }
