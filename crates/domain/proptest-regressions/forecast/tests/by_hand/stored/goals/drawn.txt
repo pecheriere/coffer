@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ba478f81e07f3684e3f41f96fc6151791c73ffcbd0d9e650d41519245a252458 # shrinks to drawn = Drawn { bills: [(0, 20), (0, 20), (0, 20)], payments: [Paid { day: 0, parts: [((1, 1), 1), ((2, 1), 1)], gave_back: None, links: [(2, 50)] }, Paid { day: 0, parts: [((0, 0), 19)], gave_back: None, links: [(2, 100)] }, Paid { day: 0, parts: [((0, 0), 1)], gave_back: None, links: [] }], refund: Some(Refund { payment: 3, part: 0, percent: 10, how: AsFiled }) }

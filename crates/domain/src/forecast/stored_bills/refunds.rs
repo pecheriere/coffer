@@ -7,10 +7,12 @@
 //! paid a bill, what came back is first what the rest of it had spent.
 //!
 //! The same goes for a goal. A refund filed to it is of the newest charge that is filed to it too,
-//! and any other of what its category was charged, with what is filed there to goals bills took of.
+//! and any other of what its category was charged, with all that is filed there to goals.
 //!
-//! Refunds are looked up by day, and on one day those of goals first. Each sees only what those before
-//! it left, so what a month said stays said whatever comes back later, and no charge comes back twice.
+//! Refunds are looked up by day, and on one day those of goals first. A charge that bills took
+//! something of can come back in parts. Each refund sees only what those before it left, whoever they
+//! were filed to, and is measured by that. So what a month said stays said whatever comes back later,
+//! and no charge comes back twice.
 //!
 //! While a bill is open, all that came back stays with the budgets and the goals. The payment then
 //! still counts for its bill, so this is what keeps the need from falling with it.
@@ -56,19 +58,10 @@ type Paying = BTreeMap<TransactionId, bool>;
 /// A charge: what a payment has in one category.
 type ChargeId = (TransactionId, CategoryId);
 
-/// Which refunds a row is for, in the order of those of one payment.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Of {
-    /// Those filed to this goal, as the row is.
-    Goal(PlannedItemId),
-    /// Those filed to no goal: what one filed to this goal left of its part. Nothing until then.
-    Remainder(PlannedItemId),
-    /// Those filed to no goal: the charge, without the parts that refunds filed to goals undid.
-    Budgets,
-}
-
+/// A refund, or what one filed the same way can undo.
 struct Filed {
-    of: Of,
+    /// `None` for a refund filed to no goal, and for all that is left of a charge.
+    goal: Option<PlannedItemId>,
     row: SpentTransaction,
 }
 
@@ -79,12 +72,8 @@ impl Filed {
 
     /// The refunds of a goal only undo what is filed to it.
     fn row(&self) -> Row<(Option<PlannedItemId>, PoolKey)> {
-        let goal = match self.of {
-            Of::Goal(goal) => Some(goal),
-            Of::Remainder(_) | Of::Budgets => None,
-        };
         Row {
-            key: (goal, (self.row.category, self.row.currency)),
+            key: (self.goal, (self.row.category, self.row.currency)),
             on: self.row.posted_on,
             minor: i128::from(self.row.spent_minor),
         }
@@ -108,22 +97,16 @@ impl Refunds {
             return refunds;
         }
         let is_closed = paying(bills, links);
-        let mut charged = charged(bills, goals, &is_closed);
+        let charged = charged(bills, &input.spent_transactions, goals, &is_closed);
         let mut filed = filed_to_goals(goals.payments);
-        if is_any_of_budgets {
-            filed.extend(filed_to_none(
-                bills,
-                &input.spent_transactions,
-                &mut charged,
-            ));
-        }
+        filed.extend(filed_to_none(&input.spent_transactions, &charged));
         // What a linked split gave back is a part of that payment, and undoes no other.
         filed.retain(|one| {
             one.row.spent_minor >= 0 || !is_closed.contains_key(&one.row.transaction)
         });
         filed.sort_by_key(|one| {
-            let is_of_goal = matches!(one.of, Of::Goal(_));
-            (one.row.posted_on, !is_of_goal, one.row.transaction, one.of)
+            let row = &one.row;
+            (row.posted_on, one.goal.is_none(), row.transaction, one.goal)
         });
         let uncounted = refunds.look_up(&filed, charged, &is_closed);
         let paid = paid_in(bills, bills_looked_at_from(input.as_of));
@@ -154,14 +137,14 @@ impl Refunds {
         let of_bills = filed.iter().enumerate();
         let of_bills = of_bills.filter(|(_, one)| charged.contains_key(&one.charge()));
         let places: BTreeMap<_, _> = of_bills
-            .map(|(place, one)| ((one.charge(), one.of), place))
+            .map(|(place, one)| ((one.charge(), one.goal), place))
             .collect();
         let mut walk = Walk::new(filed.iter().map(Filed::row).collect());
         let mut uncounted = Vec::new();
         for at in walk.refunds() {
             let refund = &filed[at];
             let Some((place, size)) = walk.undo(at, Date::MIN) else {
-                if refund.of == Of::Budgets {
+                if refund.goal.is_none() {
                     uncounted.push(refund.row);
                 }
                 continue;
@@ -170,15 +153,16 @@ impl Refunds {
             let Some(charge) = charged.get_mut(&id) else {
                 continue;
             };
-            let back = -i128::from(refund.row.spent_minor);
-            let Some(of_bills) = charge.give_back(filed[place].of, back, size) else {
-                continue;
-            };
-            for (of, minor) in charge.left() {
-                if let Some(&place) = places.get(&(id, of)) {
+            let back = size.min(-i128::from(refund.row.spent_minor));
+            let of_bills = charge.give_back(refund.goal, back);
+            for (goal, minor) in charge.rows() {
+                if let Some(&place) = places.get(&(id, goal)) {
                     walk.set(place, minor);
                 }
             }
+            let Some(of_bills) = of_bills else {
+                continue;
+            };
             self.said.push(refund.row);
             if is_closed[&id.0] {
                 self.keep_off(refund, of_bills);
@@ -197,7 +181,7 @@ impl Refunds {
             minor_units,
             currency: row.currency,
         };
-        if let Of::Goal(goal) = refund.of {
+        if let Some(goal) = refund.goal {
             self.kept_off_goals.push(TakenOfGoal {
                 goal,
                 transaction: row.transaction,
@@ -255,154 +239,158 @@ fn paying(bills: &Bills, links: &[BillLink]) -> BTreeMap<TransactionId, bool> {
     paying
 }
 
-/// A charge that bills took something of, and what of it can still come back.
+/// What is left to come back of a charge that bills took something of.
 struct Charged {
     posted_on: Date,
     currency: Currency,
-    /// What is filed to no goal, and what bills took of that.
-    of_budgets: i128,
-    taken_of_budgets: i64,
-    /// Whether a refund filed to no goal undid it.
-    is_undone: bool,
+    /// All of it, whoever it is filed to.
+    left: i128,
+    /// What of that bills took.
+    of_bills: i128,
     parts: Vec<PartOfGoal>,
 }
 
-/// What of a charge is filed to a goal that bills took of.
+/// What is left of a charge's part that is filed to a goal.
 struct PartOfGoal {
     goal: PlannedItemId,
-    filed: i128,
-    /// What the goal spent itself of what can still come back.
-    own: i128,
-    /// What bills took of that.
+    left: i128,
+    /// What of that bills took.
     of_bills: i128,
-    /// Whether a refund filed to the goal undid it. The charge is without it then, and what is left
-    /// of it is a charge by itself.
-    is_undone: bool,
-}
-
-impl PartOfGoal {
-    /// Has `back` come back, first of what the goal spent itself, and gives what of that is bills'.
-    fn give_back(&mut self, back: i128) -> i128 {
-        let of_bills = (back - self.own).clamp(0, self.of_bills);
-        self.own = (self.own - back).max(0);
-        self.of_bills -= of_bills;
-        of_bills
-    }
 }
 
 impl Charged {
-    fn nothing(posted_on: Date, currency: Currency) -> Self {
-        Self {
-            posted_on,
-            currency,
-            of_budgets: 0,
-            taken_of_budgets: 0,
-            is_undone: false,
-            parts: Vec::new(),
-        }
-    }
-
-    /// Has `back` come back of the row that is `of` it, which was `size` until then, and gives what of
-    /// that is bills'. `None` when bills took nothing of it.
+    /// Has `back`, no more than its [row](Self::rows), come back to `goal` or to none, and gives what
+    /// of that is bills'. `None` when bills took nothing of what comes back there.
     ///
-    /// Of what is filed to no goal, what no bill took comes back first, then what bills took of
-    /// budgets and last what they took of goals: 40 of groceries and then 60 of a goal come back as
-    /// they were filed.
-    fn give_back(&mut self, of: Of, back: i128, size: i128) -> Option<i128> {
+    /// What no bill took comes back first, whoever spent it. A goal is kept off no more than bills
+    /// took of its own part.
+    fn give_back(&mut self, goal: Option<PlannedItemId>, back: i128) -> Option<i128> {
         let mut parts = self.parts.iter_mut();
-        match of {
-            Of::Goal(goal) => {
-                let part = parts.find(|part| part.goal == goal)?;
-                part.is_undone = true;
-                Some(part.give_back(back))
-            }
-            Of::Remainder(goal) => {
-                let part = parts.find(|part| part.goal == goal)?;
-                let of_bills = part.give_back(back);
-                (part.own, part.of_bills) = (0, 0);
-                Some(of_bills)
-            }
-            Of::Budgets => {
-                self.is_undone = true;
-                let of_budgets = i128::from(self.taken_of_budgets);
-                let of_goals = parts.filter(|part| !part.is_undone);
-                let mut of_goals: Vec<&mut PartOfGoal> = of_goals.collect();
-                let taken = of_goals.iter().map(|part| part.of_bills).sum::<i128>() + of_budgets;
-                if taken == 0 {
-                    return None;
-                }
-                let of_bills = (back - (size - taken).max(0)).clamp(0, taken);
-                let mut rest = (of_bills - of_budgets).max(0);
-                for part in &mut of_goals {
-                    let minor = rest.min(part.of_bills);
-                    part.of_bills -= minor;
-                    rest -= minor;
-                }
-                Some(of_bills)
-            }
+        let part = parts.find(|part| Some(part.goal) == goal);
+        let most = part.as_ref().map_or(self.of_bills, |part| part.of_bills);
+        let most = most.min(self.of_bills);
+        let of_bills = (back - (self.left - self.of_bills)).clamp(0, most);
+        self.left -= back;
+        self.of_bills = (self.of_bills - of_bills).min(self.left);
+        if let Some(part) = part {
+            part.left -= back;
+            part.of_bills = (part.of_bills - of_bills).min(part.left);
         }
+        (most > 0).then_some(of_bills)
     }
 
-    /// What each row of it is for the refunds still to come.
-    fn left(&self) -> impl Iterator<Item = (Of, i128)> {
-        let in_it = self.parts.iter().filter(|part| !part.is_undone);
-        let all = self.of_budgets + in_it.map(|part| part.filed).sum::<i128>();
-        let of_goals = self.parts.iter().flat_map(|part| {
-            let is_any = part.of_bills > 0;
-            // A refund is measured by all that the goal was charged, not by what is left of it.
-            let is_whole = !part.is_undone && (is_any || part.own > 0);
-            let is_rest = part.is_undone && is_any;
-            let whole = if is_whole { part.filed } else { 0 };
-            let rest = if is_rest { part.own + part.of_bills } else { 0 };
-            [
-                (Of::Goal(part.goal), whole),
-                (Of::Remainder(part.goal), rest),
-            ]
-        });
-        of_goals.chain([(Of::Budgets, if self.is_undone { 0 } else { all })])
+    /// What refunds filed to each goal and to none can still undo of it.
+    fn rows(&self) -> impl Iterator<Item = (Option<PlannedItemId>, i128)> {
+        let parts = self.parts.iter();
+        let of_goals = parts.map(|part| (Some(part.goal), part.left.min(self.left)));
+        of_goals.chain([(None, self.left)])
     }
 }
 
-/// What bills take of each charge of the payments that pay them. A payment that is only in question
-/// paid no bill, though its goal is lowered.
-fn charged(bills: &Bills, goals: &OfGoals<'_>, paying: &Paying) -> BTreeMap<ChargeId, Charged> {
+/// The charges that bills took something of, of the payments that pay them. A payment that is only in
+/// question paid no bill, though its goal is lowered. What a payment has filed to no goal is what
+/// `spent` says and, where that doesn't reach back to it, what bills took and left of it.
+fn charged(
+    bills: &Bills,
+    spent: &[SpentTransaction],
+    goals: &OfGoals<'_>,
+    paying: &Paying,
+) -> BTreeMap<ChargeId, Charged> {
     let mut charged: BTreeMap<ChargeId, Charged> = BTreeMap::new();
-    let counts =
-        |id: &ChargeId, amount: Money| amount.minor_units > 0 && paying.contains_key(&id.0);
-    for one in bills.taken().payments() {
-        let id = (one.transaction, one.category);
-        if counts(&id, one.amount) {
-            let nothing = || Charged::nothing(one.posted_on, one.amount.currency);
-            charged.entry(id).or_insert_with(nothing).taken_of_budgets = one.amount.minor_units;
+    let of_budgets = bills.taken().payments().iter();
+    let of_budgets = of_budgets.map(|one| {
+        (
+            one.transaction,
+            one.category,
+            one.posted_on,
+            one.amount,
+            true,
+        )
+    });
+    let of_goals = goals.taken.iter();
+    let of_goals = of_goals.map(|one| {
+        (
+            one.transaction,
+            one.category,
+            one.posted_on,
+            one.amount,
+            false,
+        )
+    });
+    for (transaction, category, posted_on, amount, is_of_budgets) in of_budgets.chain(of_goals) {
+        if amount.minor_units <= 0 || !paying.contains_key(&transaction) {
+            continue;
+        }
+        let nothing = || Charged {
+            posted_on,
+            currency: amount.currency,
+            left: 0,
+            of_bills: 0,
+            parts: Vec::new(),
+        };
+        let charge = charged
+            .entry((transaction, category))
+            .or_insert_with(nothing);
+        let minor = i128::from(amount.minor_units);
+        charge.of_bills += minor;
+        if is_of_budgets {
+            charge.left += minor;
         }
     }
-    let filed = goals.payments.iter();
-    let filed: BTreeMap<_, _> = filed
-        .map(|one| (one.part(), one.spent.minor_units))
+    let mut known: BTreeMap<ChargeId, i128> = BTreeMap::new();
+    for row in spent {
+        let id = (row.transaction, row.category);
+        if charged.contains_key(&id) {
+            *known.entry(id).or_default() += i128::from(row.spent_minor);
+        }
+    }
+    for one in bills.spending() {
+        let id = one.category.map(|category| (one.transaction, category));
+        let id = id.filter(|id| !known.contains_key(id));
+        if let Some(charge) = id.and_then(|id| charged.get_mut(&id)) {
+            charge.left += i128::from(one.amount.minor_units);
+        }
+    }
+    for (id, minor) in known {
+        if let Some(charge) = charged.get_mut(&id) {
+            charge.left = minor;
+        }
+    }
+    // What a split gave back is no part that can come back.
+    for charge in charged.values_mut() {
+        charge.left = charge.left.max(0);
+    }
+    let taken: BTreeMap<_, _> = goals
+        .taken
+        .iter()
+        .map(|one| (part_of(one), one.amount.minor_units))
         .collect();
-    for one in goals.taken {
-        let id = (one.transaction, one.category);
-        if counts(&id, one.amount) {
-            let nothing = || Charged::nothing(one.posted_on, one.amount.currency);
-            let minor = one.amount.minor_units;
-            let filed = filed.get(&part_of(one)).copied().unwrap_or(minor);
-            let (filed, of_bills) = (i128::from(filed), i128::from(minor));
-            let of_charge = charged.entry(id).or_insert_with(nothing);
-            of_charge.parts.push(PartOfGoal {
+    for one in goals
+        .payments
+        .iter()
+        .filter(|one| one.spent.minor_units > 0)
+    {
+        if let Some(charge) = charged.get_mut(&(one.transaction, one.category)) {
+            let left = i128::from(one.spent.minor_units);
+            let of_bills = taken.get(&one.part()).copied().unwrap_or(0);
+            charge.left += left;
+            charge.parts.push(PartOfGoal {
                 goal: one.goal,
-                filed,
-                own: (filed - of_bills).max(0),
-                of_bills,
-                is_undone: false,
+                left,
+                of_bills: i128::from(of_bills),
             });
         }
+    }
+    // The forecast may have less of a payment than bills took.
+    for charge in charged.values_mut() {
+        charge.of_bills = charge.of_bills.min(charge.left);
     }
     charged
 }
 
 fn filed_to_goals(payments: &[GoalPayment]) -> Vec<Filed> {
     let rows = payments.iter().map(|one| Filed {
-        of: Of::Goal(one.goal),
+        goal: Some(one.goal),
         row: SpentTransaction {
             transaction: one.transaction,
             category: one.category,
@@ -415,48 +403,20 @@ fn filed_to_goals(payments: &[GoalPayment]) -> Vec<Filed> {
     rows.collect()
 }
 
-/// `spent`, with what else is filed in the category of each payment that paid bills: to the goals
-/// that bills took of and, for what `spent` doesn't reach back to, what they took of the rest and
-/// what they left of it to budgets. Beside it, room for what refunds leave of the parts of goals.
-fn filed_to_none(
-    bills: &Bills,
-    spent: &[SpentTransaction],
-    charged: &mut BTreeMap<ChargeId, Charged>,
-) -> Vec<Filed> {
-    let mut known = BTreeSet::new();
-    let mut rows = Vec::with_capacity(spent.len());
-    for &row in spent {
-        let id = (row.transaction, row.category);
-        if let Some(charged) = charged.get_mut(&id) {
-            charged.of_budgets += i128::from(row.spent_minor);
-            known.insert(id);
-        } else {
-            let of = Of::Budgets;
-            rows.push(Filed { of, row });
-        }
-    }
-    let left = bills.spending().iter();
-    let left = left.filter_map(|one| Some(((one.transaction, one.category?), one.amount)));
-    let left: BTreeMap<_, _> = left.collect();
-    for (id, one) in charged {
-        if !known.contains(id) {
-            let left = left.get(id).map_or(0, |left| left.minor_units);
-            one.of_budgets = i128::from(one.taken_of_budgets) + i128::from(left);
-        }
-        let of_none = one.left().filter(|(of, _)| !matches!(of, Of::Goal(_)));
-        rows.extend(of_none.map(|(of, minor)| Filed {
-            of,
-            row: SpentTransaction {
-                transaction: id.0,
-                category: id.1,
-                currency: one.currency,
-                posted_on: one.posted_on,
-                spent_minor: i64::try_from(minor).unwrap_or(i64::MAX),
-                possible_duplicate: false,
-            },
-        }));
-    }
-    rows
+/// `spent`, with all that is left of each of `charged` in place of what it says of that.
+fn filed_to_none(spent: &[SpentTransaction], charged: &BTreeMap<ChargeId, Charged>) -> Vec<Filed> {
+    let others = spent.iter();
+    let others = others.filter(|row| !charged.contains_key(&(row.transaction, row.category)));
+    let whole = charged.iter().map(|(id, one)| SpentTransaction {
+        transaction: id.0,
+        category: id.1,
+        currency: one.currency,
+        posted_on: one.posted_on,
+        spent_minor: i64::try_from(one.left).unwrap_or(i64::MAX),
+        possible_duplicate: false,
+    });
+    let rows = others.copied().chain(whole);
+    rows.map(|row| Filed { goal: None, row }).collect()
 }
 
 /// The categories and currencies of the bills since `from` that payments closed.

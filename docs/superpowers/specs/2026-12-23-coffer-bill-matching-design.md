@@ -547,6 +547,10 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   budgets together, and on one day those of goals first. Each sees what bills took less what the refunds before it undid, so that no charge
   comes back twice. A repair of 300 was paid with the roof's money. In September 75 came back in groceries, and in October 180 to the roof:
   neither gets any of it, and September's groceries say the same ever after. Had all 300 come back in groceries, the next 300 to the roof would be the roof's.
+  A charge that bills took something of comes back in parts, and each refund is measured by what those before it left of it: after 75 of 300, a refund
+  of 225 to the roof is of that charge and one of 300 isn't. What no bill took of the charge comes back first, whoever spent it, and everything beyond that is
+  kept off. Of 100 of the roof's a bill took 60. 30 come back in groceries, which get them, and then 70 to the roof, which gets 10. A refund filed to a goal is
+  kept off no more than bills took of that goal's own part. A charge that no bill took anything of comes back once, whatever the refund is.
   A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
   clothes taken back: a coat of 50 bought before it stays bought.
   One filed to a goal is of the newest such charge filed to the same goal, by the same rule, and one filed to no goal may be of a

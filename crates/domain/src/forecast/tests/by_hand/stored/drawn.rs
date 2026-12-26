@@ -239,33 +239,49 @@ impl Known {
 
     /// Each of the refunds that the forecast reads with the charge it is of, the newest that it is 25
     /// to 110 % of, and what no budget gets of it. What a split of a bill's payment gave back is none.
+    ///
+    /// A charge that a bill took something of can come back in parts: of 100, first 50 and then 30,
+    /// which are of the 50 left. Any other comes back once.
     fn refunds(&self) -> Vec<(&Row, &Row, i64)> {
         let read_from = payments_read_from(self.today);
         // An older payment is known only by the bill it paid.
         let known = |row: &&Row| row.on >= read_from || row.of_bill > 0;
         let mut rows: Vec<&Row> = self.rows.iter().filter(known).collect();
         rows.sort_by_key(|row| (row.on, row.transaction));
-        let mut undone = BTreeSet::new();
+        // What refunds left of each charge, and of what the bill took of it.
+        let mut left: BTreeMap<(TransactionId, usize), (i64, i64)> = BTreeMap::new();
         let mut refunds = Vec::new();
         for refund in rows
             .iter()
             .filter(|row| row.minor < 0 && row.bill.is_none())
         {
             let back = -refund.minor;
+            let left_of = |charge: &Row| {
+                let known = left.get(&(charge.transaction, charge.category)).copied();
+                known.unwrap_or((charge.minor, charge.of_bill))
+            };
             let charge = rows.iter().rev().find(|charge| {
+                let (minor, _) = left_of(charge);
                 charge.category == refund.category
                     && charge.on <= refund.on
-                    && charge.minor * 25 <= back * 100
-                    && back * 100 <= charge.minor * 110
-                    && !undone.contains(&charge.transaction)
+                    && minor * 25 <= back * 100
+                    && back * 100 <= minor * 110
             });
             let Some(charge) = charge else {
                 continue;
             };
-            undone.insert(charge.transaction);
-            let of_budgets = charge.minor - charge.of_bill;
+            let (minor, of_bill) = left_of(charge);
+            let of_budgets = minor - of_bill;
+            let came_back = back.min(minor);
+            let is_bills = (came_back - of_budgets).clamp(0, of_bill);
+            let rest = if charge.of_bill > 0 {
+                (minor - came_back, of_bill - is_bills)
+            } else {
+                (0, 0)
+            };
+            left.insert((charge.transaction, charge.category), rest);
             let kept_off = match charge.bill {
-                Some(bill) if !self.is_open(bill) => (back - of_budgets).clamp(0, charge.of_bill),
+                Some(bill) if !self.is_open(bill) => is_bills,
                 _ => 0,
             };
             refunds.push((*refund, *charge, kept_off));

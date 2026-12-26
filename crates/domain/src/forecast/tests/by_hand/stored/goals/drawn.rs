@@ -24,8 +24,19 @@ const CASH: i64 = 1_000_000;
 /// Where a part is filed: 0 is no goal, then the goals by their ids, and the category.
 type Filed = (usize, usize);
 
-/// What refunds filed to goals undid.
-type Undone = BTreeSet<(TransactionId, Filed)>;
+/// What came back so far of each payment as it is filed, and what of that neither its goal nor its
+/// budget got.
+type Undone = BTreeMap<(TransactionId, Filed), (i64, i64)>;
+
+/// What a refund sees of a charge.
+struct Charge {
+    /// What is left to come back where the refund is filed.
+    size: i64,
+    /// What of all that is left no bill took, whoever spent it.
+    own: i64,
+    /// What bills took of what is left where the refund is filed.
+    of_bills: i64,
+}
 
 #[derive(Debug, Clone)]
 struct Paid {
@@ -88,6 +99,8 @@ fn drawn() -> impl Strategy<Value = Drawn> {
         Back::AsFiled,
         Back::AsFiled,
         Back::ToNoGoal,
+        // Often, as it takes one to be kept off both a goal and a budget.
+        Back::Whole,
         Back::Whole,
         Back::Whole,
     ];
@@ -155,19 +168,43 @@ impl Worked {
         of(&self.parts) - of(&self.left)
     }
 
-    /// What it was charged for as a refund filed so sees it, and what of that is bills'.
-    fn charge(&self, (goal, category): Filed, undone: &Undone) -> (i64, i64) {
-        let all = |filed| self.parts.get(&filed).copied().unwrap_or(0);
-        if goal > 0 {
-            return (all((goal, category)), self.taken((goal, category)));
+    /// What it was charged for as a refund filed so sees it. What bills took nothing of is a charge of
+    /// each goal and one of the budgets. The rest is one charge, of which what no bill took comes back
+    /// first, be it another goal's: 60 of the roof's paid a bill beside 40 of the boat's, and of 60 that
+    /// come back to the roof 40 are of what no bill took (the design's §8, "A refund").
+    fn charge(&self, (goal, category): Filed, undone: &Undone) -> Charge {
+        // What a split gave back is no part of what can come back.
+        let filed = |goal| {
+            self.parts
+                .get(&(goal, category))
+                .map_or(0, |all| *all.max(&0))
+        };
+        let taken = |goal| self.taken((goal, category)).max(0);
+        let undone = |goal| undone.get(&(self.transaction, (goal, category)));
+        let undone = |goal| undone(goal).copied().unwrap_or((0, 0));
+        if (0..3).all(|goal| taken(goal) == 0) {
+            return Charge {
+                size: filed(goal),
+                own: filed(goal),
+                of_bills: 0,
+            };
         }
-        let goals = (1..3).map(|goal| (goal, category));
-        let is_undone = |filed| undone.contains(&(self.transaction, filed));
-        let goals = goals.filter(|&filed| self.taken(filed) > 0 && !is_undone(filed));
-        let own = (all((0, category)), self.taken((0, category)));
-        goals.fold(own, |(charged, taken), filed| {
-            (charged + all(filed), taken + self.taken(filed))
-        })
+        let all: i64 = (0..3).map(|goal| filed(goal) - undone(goal).0).sum();
+        let of_bills: i64 = (0..3).map(|goal| taken(goal) - undone(goal).1).sum();
+        let of_bills = of_bills.min(all);
+        if goal == 0 {
+            return Charge {
+                size: all,
+                own: all - of_bills,
+                of_bills,
+            };
+        }
+        let (back, kept) = undone(goal);
+        Charge {
+            size: (filed(goal) - back).min(all),
+            own: all - of_bills,
+            of_bills: (taken(goal) - kept).min(of_bills),
+        }
     }
 }
 
@@ -362,14 +399,16 @@ impl Known {
         newest.sort_by_key(|one| Reverse((one.on, one.transaction)));
         let mut of_each = newest.iter().map(|one| (one, one.charge(filed, undone)));
         let charge = of_each
-            .find(|(_, (charged, _))| charged * 25 <= back * 100 && back * 100 <= charged * 110);
-        let Some((one, (charged, taken))) = charge.filter(|(_, (_, taken))| *taken > 0) else {
+            .find(|(_, charge)| charge.size * 25 <= back * 100 && back * 100 <= charge.size * 110);
+        let Some((one, charge)) = charge else {
             return 0;
         };
-        undone.insert((one.transaction, filed));
+        let back = back.min(charge.size);
+        let of_bills = (back - charge.own).clamp(0, charge.of_bills);
+        undone.insert((one.transaction, filed), (back, of_bills));
         let is_closed = |bill: usize| self.paid[bill] >= self.costs[bill].1;
         if one.linked.iter().all(|(bill, _)| is_closed(*bill)) {
-            (back - (charged - taken)).clamp(0, taken)
+            of_bills
         } else {
             0
         }
@@ -419,6 +458,6 @@ fn the_payments_drawn_are_shared_between_bills_and_goals() {
     }
     assert_eq!(found.len(), 7);
     for (case, times) in found {
-        assert!(times >= 60, "{case}");
+        assert!(times >= 60, "{case}: {times}");
     }
 }

@@ -11,6 +11,7 @@ use crate::forecast::{ForecastError, ForecastInput, GoalPayment, ItemInput, Spen
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::plan::{GoalSpending, PlanSchedule};
 
+mod come_back;
 mod drawn;
 
 /// A part of a payment: its category, the goal it is filed to, and how much it is.
