@@ -18,7 +18,7 @@ type Part = (CategoryId, Option<PlannedItemId>, i64);
 
 /// One payment on `on` of all the `parts`, or money that came back if they are below 0. Its goals
 /// have then spent what is theirs, as the store says it.
-fn file(stored: &mut Stored, on: Date, parts: &[Part]) -> TransactionId {
+pub(super) fn file(stored: &mut Stored, on: Date, parts: &[Part]) -> TransactionId {
     let transaction = TransactionId::new();
     for &(category, goal, minor) in parts {
         if let Some(goal) = goal {
@@ -51,6 +51,12 @@ fn file(stored: &mut Stored, on: Date, parts: &[Part]) -> TransactionId {
     let words = PaymentWords::new(None, None);
     let payment = BillPayment::new(transaction, on, all, words, parts.collect(), false);
     stored.bills.payments.extend(payment);
+    spend_goals(stored);
+    transaction
+}
+
+/// Has the goals of `stored` have spent what is filed to them.
+pub(super) fn spend_goals(stored: &mut Stored) {
     for item in &mut stored.forecast.items {
         let PlanSchedule::Goal { start_on, .. } = item.schedule else {
             continue;
@@ -65,11 +71,10 @@ fn file(stored: &mut Stored, on: Date, parts: &[Part]) -> TransactionId {
         item.goal_spent_minor = spending.counted_minor;
         item.goal_other_currencies = spending.other_currencies;
     }
-    transaction
 }
 
 /// A goal of `target` whose day has come, so all of it that isn't spent is set aside.
-fn due(name: &str, target: i64) -> ItemInput {
+pub(super) fn due(name: &str, target: i64) -> ItemInput {
     goal(name, usd(target), date(2026, 1, 1), NOV_1, 0)
 }
 

@@ -14,11 +14,11 @@ use jiff::civil::Date;
 
 use super::{GoalMonth, MonthActual, MonthPaid, PlanReportInput, ReportItem, SettledRow};
 use crate::bills::{BillId, Bills};
-use crate::forecast::{BillsSource, ForecastError, ForecastInput, money};
+use crate::forecast::{BesideStoredBills, BillsSource, ForecastError, ForecastInput, money};
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::money::{Currency, Money};
 use crate::plan::{
-    CalendarMonth, PlanDirection, PlanSchedule, PlanSpending, PlanValues, SettlementKind,
+    CalendarMonth, MonthSpan, PlanDirection, PlanSchedule, PlanSpending, PlanValues, SettlementKind,
 };
 use crate::transactions::CategoryKind;
 
@@ -26,6 +26,8 @@ use crate::transactions::CategoryKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BillsByDate {
     bills: Arc<Bills>,
+    /// The months that nobody owes an item in, from before it was owed too.
+    paused: BTreeMap<PlannedItemId, Vec<MonthSpan>>,
     moves: Vec<Move>,
 }
 
@@ -85,14 +87,15 @@ pub(super) fn dated(
     if is_budget || values.direction != PlanDirection::Outflow {
         return Some(planned);
     }
-    let Some(bills) = bills.map(|one| &one.bills) else {
+    let Some(BillsByDate { bills, paused, .. }) = bills else {
         return Some(planned);
     };
     let Some(owed_from) = bills.owed_from(item.id) else {
         return Some(planned);
     };
     if on < owed_from {
-        return Some(planned);
+        let mut paused = paused.get(&item.id).into_iter().flatten();
+        return (!paused.any(|months| months.contains(on))).then_some(planned);
     }
     if let Some(bill) = bills.get(BillId { item: item.id, on }) {
         return Some(Dated {
@@ -106,16 +109,21 @@ pub(super) fn dated(
 }
 
 impl BillsByDate {
-    /// The bills of `input`, at the household's today. `None` by the old rule.
+    /// The bills of `input`, at the household's today, which were built with what is `beside` them.
+    /// `None` by the old rule.
     ///
     /// # Errors
     /// [`ForecastError::OutOfRange`] when a day has no calendar month.
-    pub fn read(input: &ForecastInput) -> Result<Option<Self>, ForecastError> {
+    pub fn read(
+        input: &ForecastInput,
+        beside: &BesideStoredBills,
+    ) -> Result<Option<Self>, ForecastError> {
         let BillsSource::HandedIn(bills) = &input.bills else {
             return Ok(None);
         };
         Ok(Some(Self {
             bills: Arc::clone(bills),
+            paused: beside.paused.clone(),
             moves: moves(bills)?,
         }))
     }

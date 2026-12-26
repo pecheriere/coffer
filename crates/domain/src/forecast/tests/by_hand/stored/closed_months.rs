@@ -3,30 +3,32 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::ToSpan;
 use jiff::civil::{Date, date};
-use proptest::{collection, prop_assert, prop_assert_eq, proptest, sample};
 
 use super::super::super::{budget, every, stored as item_of};
 use super::super::{AS_OF, handed_in, id, monthly, usd};
+use super::goals::spend_goals;
 use super::{Stored, groceries};
-use crate::bills::{BillRefusal, BillSaid, Weight};
+use crate::bills::BillSaid;
 use crate::forecast::{
     BesideStoredBills, BillsSource, Buckets, BucketsInput, BudgetOpening, Caution, ForecastInput,
     ItemInput, MonthsInput, MonthsRecord, RefundsUndo, closed_month_bills, compute_buckets,
     long_budgets_read_from, months_read, payments_read_from, record_months, taken_by_bills_beside,
 };
 use crate::fx::RateBook;
-use crate::ids::CategoryId;
+use crate::ids::{CategoryId, TransactionId};
 use crate::plan::{
     CalendarMonth, IntervalUnit, MonthSpan, PlanSchedule, PlanSchedules, PlanValues, PlanVersion,
     PlanVersions, SettlementKind,
 };
 use crate::plan_report::{
-    BillsByDate, MonthActual, MonthPaid, PlanReport, PlanReportInput, ReportItem,
+    BillsByDate, GoalMonth, MonthActual, MonthPaid, PlanReport, PlanReportInput, ReportItem,
     plan_vs_actual_by_date,
 };
 use crate::transactions::CategoryKind;
+
+mod drawn;
+mod filed;
 
 const OCT_1: Date = date(2026, 10, 1);
 const OCT_9: Date = date(2026, 10, 9);
@@ -57,36 +59,43 @@ fn record(stored: &Stored, from: CalendarMonth, through: CalendarMonth) -> Month
     .unwrap()
 }
 
-/// `stored.forecast` at `as_of`, with only the spending that such a forecast reads.
-fn at(stored: &Stored, as_of: Date) -> ForecastInput {
-    let mut forecast = ForecastInput {
-        as_of,
-        ..stored.forecast.clone()
+/// `stored` at `as_of`, with only the spending that such a forecast reads, but for the payments
+/// `left_out` of it.
+fn at(stored: &Stored, as_of: Date, left_out: &[TransactionId]) -> Stored {
+    let mut then = Stored {
+        bills: stored.bills.clone(),
+        beside: stored.beside.clone(),
+        forecast: ForecastInput {
+            as_of,
+            ..stored.forecast.clone()
+        },
     };
     let days = payments_read_from(as_of)..=as_of;
-    let rows = &mut forecast.spent_transactions;
-    rows.retain(|row| days.contains(&row.posted_on));
-    forecast
-}
-
-fn beside(stored: &Stored, months: MonthsRecord) -> BesideStoredBills {
-    BesideStoredBills {
-        months: Some(months),
-        ..stored.beside.clone()
-    }
+    let rows = &mut then.forecast.spent_transactions;
+    rows.retain(|row| days.contains(&row.posted_on) && !left_out.contains(&row.transaction));
+    then.beside
+        .goal_payments
+        .retain(|one| one.posted_on <= as_of);
+    spend_goals(&mut then);
+    then
 }
 
 /// The buckets of `month`, which is over.
 fn past(stored: &Stored, month: CalendarMonth) -> Buckets {
-    let forecast = at(stored, month.first_day().last_of_month());
+    past_without(stored, month, &[])
+}
+
+/// As [`past`], of a forecast without the payments `left_out`, which the month's record has.
+fn past_without(stored: &Stored, month: CalendarMonth, left_out: &[TransactionId]) -> Buckets {
+    let mut then = at(stored, month.first_day().last_of_month(), left_out);
     let asked = ForecastInput {
         bills: handed_in([]),
-        ..forecast.clone()
+        ..then.forecast.clone()
     };
     let from = long_budgets_read_from(&asked, month).unwrap();
     let months = record(stored, from.unwrap_or(month).min(month), month);
-    let beside = beside(stored, months.clone());
-    let forecast = closed_month_bills(stored.bills.clone(), &beside, forecast).unwrap();
+    then.beside.months = Some(months.clone());
+    let forecast = closed_month_bills(then.bills, &then.beside, then.forecast).unwrap();
     compute_buckets(&BucketsInput {
         forecast,
         month,
@@ -104,7 +113,9 @@ fn figures(buckets: &Buckets, name: &str) -> [i64; 4] {
     [one.planned, one.spent, one.left, one.over].map(|money| money.minor_units)
 }
 
-fn reported(item: &ItemInput) -> ReportItem {
+fn reported(stored: &Stored, item: &ItemInput) -> ReportItem {
+    let of_goal = stored.beside.goal_payments.iter();
+    let of_goal = of_goal.filter(|one| one.goal == id(item));
     ReportItem {
         id: id(item),
         name: item.name.clone(),
@@ -115,7 +126,7 @@ fn reported(item: &ItemInput) -> ReportItem {
             values: PlanValues {
                 amount: item.amount,
                 direction: item.direction,
-                category: item.category.unwrap(),
+                category: item.category.unwrap_or_else(CategoryId::new),
                 spending: item.spending,
                 tier: item.tier,
             },
@@ -123,23 +134,47 @@ fn reported(item: &ItemInput) -> ReportItem {
         .unwrap(),
         schedules: PlanSchedules::always(item.schedule),
         active: true,
-        goal_spent: Vec::new(),
+        goal_spent: of_goal
+            .map(|one| GoalMonth {
+                month: CalendarMonth::of(one.posted_on).unwrap(),
+                currency: one.spent.currency,
+                spent_minor: one.spent.minor_units,
+                left_out_minor: 0,
+                possible_duplicate_lowering_minor: 0,
+            })
+            .collect(),
         settled: BTreeMap::new(),
     }
 }
 
+/// Which report is asked for.
+struct Asked<'a> {
+    from: CalendarMonth,
+    months: u8,
+    average_months: u8,
+    /// What today's forecast doesn't read, though the record of the months has it.
+    left_out: &'a [TransactionId],
+}
+
 /// Plan versus actual of `months` months from `from` on.
 fn report(stored: &Stored, from: CalendarMonth, months: u8) -> PlanReport {
+    let asked = Asked {
+        from,
+        months,
+        average_months: 1,
+        left_out: &[],
+    };
+    report_of(stored, &asked)
+}
+
+fn report_of(stored: &Stored, asked: &Asked<'_>) -> PlanReport {
     let today = stored.forecast.today;
-    let through = (1..months).fold(from, |month, _| month.next());
+    let through = (1..asked.months).fold(asked.from, |month, _| month.next());
     let through = through.min(CalendarMonth::of(today).unwrap());
-    let months_record = record(stored, from, through);
-    let input = Stored {
-        bills: stored.bills.clone(),
-        beside: beside(stored, months_record.clone()),
-        forecast: at(stored, today),
-    }
-    .input();
+    let months = record(stored, asked.from, through);
+    let mut now = at(stored, today, asked.left_out);
+    now.beside.months = Some(months.clone());
+    let input = now.input();
     let mut actuals: BTreeMap<_, i64> = BTreeMap::new();
     for row in &stored.forecast.spent_transactions {
         let posted_in = CalendarMonth::of(row.posted_on).unwrap();
@@ -148,13 +183,14 @@ fn report(stored: &Stored, from: CalendarMonth, months: u8) -> PlanReport {
             .or_default() -= row.spent_minor;
     }
     let actuals = actuals.into_iter();
-    let taken = taken_by_bills_beside(&input, &months_record).unwrap();
-    let asked = PlanReportInput {
-        from,
-        months,
-        average_months: 1,
+    let taken = taken_by_bills_beside(&input, &months).unwrap();
+    let items = stored.forecast.items.iter();
+    let of_report = PlanReportInput {
+        from: asked.from,
+        months: asked.months,
+        average_months: asked.average_months,
         today,
-        items: stored.forecast.items.iter().map(reported).collect(),
+        items: items.map(|item| reported(stored, item)).collect(),
         actuals: actuals
             .map(|((month, category, currency), net_minor)| MonthActual {
                 month,
@@ -182,8 +218,8 @@ fn report(stored: &Stored, from: CalendarMonth, months: u8) -> PlanReport {
         cross_currency_links: Vec::new(),
         rates: RateBook::default(),
     };
-    let bills = BillsByDate::read(&input).unwrap().unwrap();
-    plan_vs_actual_by_date(&asked, &bills).unwrap()
+    let bills = BillsByDate::read(&input, &now.beside).unwrap().unwrap();
+    plan_vs_actual_by_date(&of_report, &bills).unwrap()
 }
 
 /// What each month of `report` planned and spent, in all categories.
@@ -193,6 +229,15 @@ fn by_month(report: &PlanReport) -> BTreeMap<CalendarMonth, (i64, i64)> {
         let (planned, actual) = months.entry(row.month).or_default();
         *planned += row.planned.minor_units;
         *actual += row.actual.minor_units;
+    }
+    months
+}
+
+/// What each month of `report` spent on goals.
+fn on_goals(report: &PlanReport) -> BTreeMap<CalendarMonth, i64> {
+    let mut months: BTreeMap<_, i64> = report.rows.iter().map(|row| (row.month, 0)).collect();
+    for row in &report.goals {
+        *months.entry(row.month).or_default() += row.spent_against.minor_units;
     }
     months
 }
@@ -432,120 +477,16 @@ fn a_quarter_goes_on_from_its_opening_over_closed_months() {
     );
 }
 
-proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(96))]
-
-    /// Every payment counts once over all months. In each closed month the bills, the budgets and
-    /// what no budget planned add up to what the report says was spent, but for what came back of a
-    /// bill, which is nobody's. A month reads the same in its buckets, in its own report and in one
-    /// of all the months.
-    #[test]
-    fn each_payment_counts_once_and_all_who_read_a_closed_month_agree(
-        bills in collection::vec(
-            (0_i64..28, 0_usize..2, sample::select(vec![100_i64, 300, 1_000]), collection::vec(
-                (sample::select(vec![0_i64, 60, 100, 100]), -5_i64..45, 0_i64..3, 0_i64..60, 0_u8..6),
-                4)),
-            1..4),
-        bought in collection::vec((0_i64..130, 0_usize..2, -150_i64..500), 0..12),
-    ) {
-        let (august, today) = (date(2026, 8, 1), date(2026, 12, 10));
-        let categories = [CategoryId::new(), CategoryId::new()];
-        let mut stored = Stored::on(today);
-        for category in categories {
-            stored.plan(&[&groceries(category)]);
-        }
-        let mut refunded_in = BTreeSet::new();
-        for (day, category, amount, fates) in bills {
-            let first = date(2026, 9, 1).checked_add(day.days()).unwrap();
-            let category = categories[category];
-            let bill = monthly("Bill", usd(amount), first, category);
-            stored.bill(&[&bill], date(2026, 9, 1));
-            for (after, (percent, late, beside, back, said)) in (0_i64..).zip(fates) {
-                let due = first.checked_add(after.months()).unwrap();
-                let on = due.checked_add(late.days()).unwrap();
-                if said == 0 {
-                    stored.say(&bill, due, BillSaid::Skipped);
-                }
-                if percent == 0 || on > today {
-                    continue;
-                }
-                let paid = amount * percent / 100;
-                let payment = stored.spend(on, usd(paid + beside * 70), category);
-                stored.link(payment, &bill, due, paid);
-                let came_back = on.checked_add(back.days()).unwrap();
-                if back < 20 && came_back <= today {
-                    stored.spend(came_back, usd(-paid), category);
-                }
-            }
-        }
-        for (day, category, amount) in bought {
-            let on = august.checked_add(day.days()).unwrap();
-            if amount != 0 && on <= today {
-                stored.spend(on, usd(amount), categories[category]);
-            }
-        }
-        let rows = stored.forecast.spent_transactions.clone();
-        for row in rows.iter().filter(|row| row.spent_minor < 0) {
-            refunded_in.insert(CalendarMonth::of(row.posted_on).unwrap());
-        }
-        // Somebody said of each payment that it is no other bill's, so none is in question.
-        for item in stored.bills.items.clone() {
-            stored.bills.refusals.extend(rows.iter().map(|row| BillRefusal {
-                transaction: row.transaction,
-                item: item.item,
-                by: Weight::Member,
-            }));
-        }
-
-        let whole = report(&stored, month(8), 5);
-        let spent: i64 = rows.iter().map(|row| row.spent_minor).sum();
-        let of_months = by_month(&whole);
-        prop_assert_eq!(of_months.values().map(|(_, actual)| actual).sum::<i64>(), spent);
-
-        let mut on_budgets = BTreeMap::new();
-        for number in 8..=12 {
-            let alone = report(&stored, month(number), 1);
-            let mut left = 0;
-            for row in &alone.rollovers {
-                *on_budgets.entry(row.category).or_insert(0) += row.spent.minor_units;
-                left += row.spent.minor_units;
-            }
-            let actual = by_month(&alone).get(&month(number)).map_or(0, |(_, actual)| *actual);
-            prop_assert_eq!(actual, of_months.get(&month(number)).map_or(0, |(_, actual)| *actual));
-            if number == 12 {
-                continue;
-            }
-            let buckets = past(&stored, month(number)).buckets;
-            let (mut of_bills, mut of_budgets) = (0, BTreeMap::new());
-            for one in &buckets {
-                if one.name == "Groceries" {
-                    of_budgets.insert(one.category, one.spent.minor_units);
-                } else {
-                    of_bills += one.spent.minor_units;
-                }
-            }
-            for row in &alone.rollovers {
-                prop_assert_eq!(of_budgets[&row.category], row.spent.minor_units.max(0));
-            }
-            let nobodys = actual - of_bills - left;
-            prop_assert!(nobodys <= 0, "more was spent than anything says");
-            prop_assert!(nobodys == 0 || refunded_in.contains(&month(number)), "without a refund");
-        }
-        for row in &whole.rollovers {
-            prop_assert_eq!(on_budgets[&row.category], row.spent.minor_units);
-        }
-    }
-}
-
 /// By the old rule there is nothing to move, and what bills take is what the record says.
 #[test]
 fn the_old_rule_says_what_its_record_does() {
     let (mut stored, rent, _) = rent_beside_groceries(AS_OF);
     stored.pay(OCT_9, &rent, OCT_10);
     let months = record(&stored, month(10), month(10));
-    let input = at(&stored, AS_OF);
+    let input = at(&stored, AS_OF, &[]).forecast;
     assert_eq!(input.bills, BillsSource::OldRule);
-    assert_eq!(BillsByDate::read(&input), Ok(None));
+    let beside = BesideStoredBills::default();
+    assert_eq!(BillsByDate::read(&input, &beside), Ok(None));
     assert_eq!(
         taken_by_bills_beside(&input, &months),
         months.taken_by_bills()
