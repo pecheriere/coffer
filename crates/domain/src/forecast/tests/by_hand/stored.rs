@@ -769,6 +769,12 @@ fn a_date_that_a_pause_took_costs_nothing() {
     let mut stored = Stored::on(AS_OF);
     stored.bill(&[&fee], NOV_1);
     stored.bills.items[0].dates.clear();
+    let november = crate::plan::CalendarMonth::of(NOV_1).unwrap();
+    let paused = MonthSpan {
+        from: Some(november),
+        until: Some(november.next()),
+    };
+    stored.beside.paused.insert(id(&fee), vec![paused]);
     let answers = stored.answers();
     assert_eq!(need(&answers), 0);
     assert_eq!(answers.figures("Fee"), [0, 0, 0, 0]);

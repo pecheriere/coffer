@@ -90,6 +90,35 @@ fn what_was_said_of_a_day_that_was_gone_is_not_said_of_a_bill_that_moves_there()
     assert_eq!((bill.state, bill.held_minor), (BillState::ToCome, 1_000));
 }
 
+/// Lessons were a budget. What if they were a bill of 1,000 from November on, due on the 10th? That
+/// was five days ago, and none of its bills is stored.
+#[test]
+fn a_budget_that_becomes_a_bill_owes_the_date_that_is_over_this_month() {
+    let november = CalendarMonth::of(NOV_1).unwrap();
+    let bill = ItemInput {
+        in_force: MonthSpan {
+            from: Some(november),
+            until: None,
+        },
+        ..monthly("Lessons", usd(1_000), date(2026, 1, 10), CategoryId::new())
+    };
+    let budget = ItemInput {
+        in_force: MonthSpan {
+            from: None,
+            until: Some(november),
+        },
+        ..crate::forecast::tests::budget(bill.clone())
+    };
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&bill], date(2026, 10, 1));
+    stored.bills.items[0].dates.clear();
+    stored.plan(&[&budget]);
+    assert_eq!(stored.get(&bill, NOV_10).held_minor, 1_000);
+    assert_eq!(stored.answers().figures("Lessons"), [1_000, 0, 1_000, 0]);
+    let bills = stored.build().unwrap();
+    assert!(bills.iter().all(|bill| bill.id.on >= NOV_10));
+}
+
 /// Rent was a budget until October, is a bill in November and is a budget again from December.
 #[test]
 fn an_item_is_a_bill_only_in_the_months_it_is_planned_as_one() {

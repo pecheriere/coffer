@@ -10,9 +10,10 @@
 //!   open one costs what the forecast's plan says, also when a part of it is paid or somebody said
 //!   that it is still owed: of 1,000 with 300 paid, a what-if of 1,200 leaves 900. If it moves the
 //!   item's days, each bill moves with all that is its own, the first of a month to the first (§7).
-//! - **A date of the plan that isn't stored** is a bill from today on, or in a month that has stored
-//!   ones, which a what-if gave more. Any other before today is none: the stored dates leave out the
-//!   months an item was paused.
+//! - **A date of the plan that isn't stored** is a bill all the same, as one that a what-if makes:
+//!   a budget that becomes a bill due on the 10th owes it on the 15th. None is owed before its item
+//!   is, or in the months that was paused through.
+//! - **An item with a row that can't be read** owes what the plan says, for as long as it may.
 //! - **What bills take off budgets** is no more than what the forecast counts as spent: a payment on
 //!   an account that it leaves out never was in a budget's month.
 //!
@@ -33,7 +34,7 @@ use crate::bills::{
     TakenFromBudgets, TakenOfPayment, closed_bills,
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
-use crate::plan::{CalendarMonth, PlanSchedule};
+use crate::plan::{CalendarMonth, MonthSpan, PlanSchedule};
 use refunds::Refunds;
 
 mod refunds;
@@ -45,6 +46,9 @@ pub struct BesideStoredBills {
     /// paid, and since then a bank corrected their payment, or it doesn't count for the time being
     /// (§5, §7). 998 paid of 1,000 look the same whether or not they were 1,000 once.
     pub paid_before: BTreeSet<BillId>,
+    /// The months that each item was paused through, whose bills nobody owes (§7). A pause that goes
+    /// on has no end.
+    pub paused: BTreeMap<PlannedItemId, Vec<MonthSpan>>,
     /// The items with a row that can't be read, so that the dates given of them say nothing. Their
     /// `owed_from` is [`Date::MIN`] unless that can be read.
     pub unreadable: BTreeSet<PlannedItemId>,
@@ -161,12 +165,9 @@ impl Read<'_> {
     /// Gives `item` the dates that are its bills beside the plan of `spans`, the inputs that the
     /// forecast has of it.
     fn plan(&mut self, item: &mut BillItem, spans: &[&ItemInput]) {
-        // Of one that can't be read no date is known, so the plan says what it owes.
-        let first = if self.beside.unreadable.contains(&item.item) {
-            item.owed_from
-        } else {
-            self.today
-        };
+        let paused = self.beside.paused.get(&item.item);
+        let paused = paused.map_or(&[][..], Vec::as_slice);
+        let is_owed = |on: &Date| !paused.iter().any(|months| months.contains(*on));
         // The mark is the item's, so every date has it or none.
         let is_approximate = item.dates.iter().any(DueDate::is_approximate);
         let planned = |span: &ItemInput, on| {
@@ -185,7 +186,8 @@ impl Read<'_> {
                 dates.extend(of_month.iter().map(|due| (due.on(), *due)));
                 continue;
             };
-            let days = days_beside(span, day);
+            let mut days = days_beside(span, day);
+            days.retain(is_owed);
             for (at, due) in of_month.iter().enumerate() {
                 let on = days.get(at).copied();
                 if on != Some(due.on()) {
@@ -207,12 +209,11 @@ impl Read<'_> {
                 };
                 dates.extend(due.map(|due| (on, due)));
             }
-            let more = days.iter().skip(of_month.len());
-            dates.extend(more.filter_map(|&on| Some((on, planned(span, on)?))));
         }
         for span in spans.iter().filter(|span| is_bill(span)) {
             let until = self.through.tomorrow().unwrap_or(Date::MAX);
-            for on in span.occurrences(first, until) {
+            let days = span.occurrences(item.owed_from, until).into_iter();
+            for on in days.filter(is_owed) {
                 if let Some(due) = planned(span, on) {
                     dates.entry(on).or_insert(due);
                 }
