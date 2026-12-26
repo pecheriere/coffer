@@ -216,6 +216,7 @@ impl<'a> Home<'a> {
                 amount: usd(row.amount),
                 words: PaymentWords::new(name.as_deref(), Some("SEPA DIRECT DEBIT 0123")),
                 parts: vec![PaymentPart {
+                    goal: None,
                     category,
                     amount_minor: row.amount,
                 }],

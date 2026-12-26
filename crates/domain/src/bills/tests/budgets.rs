@@ -131,6 +131,7 @@ fn two_parts_in_one_category_are_one_payment() {
     let mut home = films();
     let paid = home.pay("SHOP", 30, NOV);
     let part = PaymentPart {
+        goal: None,
         category: Some(home.category),
         amount_minor: 15,
     };
@@ -142,6 +143,7 @@ fn two_parts_in_one_category_are_one_payment() {
 /// Files a payment under groceries, the home's category, and clothes.
 fn split(home: &mut Home, paid: TransactionId, groceries: i64, clothes: (CategoryId, i64)) {
     let part = |category, amount_minor| PaymentPart {
+        goal: None,
         category: Some(category),
         amount_minor,
     };
@@ -339,6 +341,7 @@ fn a_split_payment_is_bounded_as_a_whole() {
     home.bill(300, &[NOV]);
     let paid = home.pay("SHOP", 480, NOV);
     let part = |category, amount_minor| PaymentPart {
+        goal: None,
         category: Some(category),
         amount_minor,
     };
@@ -357,6 +360,7 @@ fn what_a_split_gives_back_hides_nothing_of_what_the_bill_may_need() {
         let bill = home.bill(asks, &[NOV]);
         let paid = home.pay("SHOP", 100, NOV);
         let part = |category, amount_minor| PaymentPart {
+            goal: None,
             category: Some(category),
             amount_minor,
         };
@@ -387,6 +391,7 @@ fn what_a_part_paid_is_taken_out_of_the_bills_category() {
     let bill = home.bill(300, &[NOV]);
     let paid = home.pay("SHOP", 480, NOV);
     let part = |category, amount_minor| PaymentPart {
+        goal: None,
         category: Some(category),
         amount_minor,
     };

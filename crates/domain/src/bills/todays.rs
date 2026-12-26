@@ -48,14 +48,23 @@ pub struct Taken {
 }
 
 /// What bills take of what was spent: [`Taken`] for each month, category and currency, and how
-/// much of it comes out of which payment.
+/// much of it comes out of which payment. What is filed to a goal is no budget's, so what they take
+/// of that is apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TakenFromBudgets {
     by_budgets: BTreeMap<BudgetsOf, Taken>,
     of_payments: Vec<TakenOfPayment>,
+    of_goals: Vec<super::TakenOfGoal>,
 }
 
 impl TakenFromBudgets {
+    /// What bills take of payments filed to goals, which no goal spent then. No budget had it, so it
+    /// is in none of the other answers. None by today's rules.
+    #[must_use]
+    pub fn goals(&self) -> &[super::TakenOfGoal] {
+        &self.of_goals
+    }
+
     /// By today's rules. What budgets have left is then worked out from [`of`](Self::of) and never
     /// from [`payments`](Self::payments). Where `is_assumed` the payments can add up to less, as a
     /// bill settled as paid takes what no transaction shows, or to more, as settling one never raises
@@ -70,11 +79,16 @@ impl TakenFromBudgets {
         Self {
             by_budgets: by_budgets.into_iter().collect(),
             of_payments,
+            of_goals: Vec::new(),
         }
     }
 
-    /// What is taken of `payments`, by their day, each with exactly how much, and nothing else.
-    pub(crate) fn of_payments(payments: Vec<(TakenOfPayment, i128)>) -> Self {
+    /// What is taken of `payments`, by their day, each with exactly how much, and `of_goals`, and
+    /// nothing else.
+    pub(crate) fn of_payments(
+        payments: Vec<(TakenOfPayment, i128)>,
+        of_goals: Vec<super::TakenOfGoal>,
+    ) -> Self {
         let mut by_budgets: BTreeMap<BudgetsOf, Taken> = BTreeMap::new();
         for (one, minor) in &payments {
             // No budget has a day that is in no month.
@@ -93,6 +107,7 @@ impl TakenFromBudgets {
         Self {
             by_budgets,
             of_payments: payments.into_iter().map(|(one, _)| one).collect(),
+            of_goals,
         }
     }
 
@@ -114,10 +129,11 @@ impl TakenFromBudgets {
         &self.of_payments
     }
 
-    /// That of one month alone.
+    /// That of one month's budgets alone.
     pub(crate) fn in_month(&self, month: CalendarMonth) -> Self {
         let payments = self.of_payments.iter().copied();
         Self {
+            of_goals: Vec::new(),
             by_budgets: self.iter().filter(|(of, _)| of.month == month).collect(),
             of_payments: payments
                 .filter(|one| CalendarMonth::of(one.posted_on) == Ok(month))

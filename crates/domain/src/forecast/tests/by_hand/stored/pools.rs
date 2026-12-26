@@ -27,6 +27,7 @@ fn split(stored: &mut Stored, on: Date, parts: [(CategoryId, i64); 2]) -> Transa
     stored.forecast.spent_transactions.extend(rows);
     let all = usd(parts.iter().map(|(_, minor)| minor).sum());
     let parts = parts.map(|(category, amount_minor)| PaymentPart {
+        goal: None,
         category: Some(category),
         amount_minor,
     });

@@ -170,10 +170,21 @@ impl BillPayment {
         self.transaction
     }
 
+    #[must_use]
+    pub fn posted_on(&self) -> Date {
+        self.posted_on
+    }
+
     /// What was paid, above 0.
     #[must_use]
     pub fn amount(&self) -> Money {
         self.amount
+    }
+
+    /// Where it is filed.
+    #[must_use]
+    pub fn parts(&self) -> &[PaymentPart] {
+        &self.parts
     }
 }
 
@@ -182,6 +193,8 @@ impl BillPayment {
 pub struct PaymentPart {
     /// `None` while nobody filed it.
     pub category: Option<CategoryId>,
+    /// The goal it is filed to beside that. No budget of its category has it then.
+    pub goal: Option<PlannedItemId>,
     pub amount_minor: i64,
 }
 
