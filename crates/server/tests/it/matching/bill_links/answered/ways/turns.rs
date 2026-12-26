@@ -720,25 +720,53 @@ fn hold(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
     runtime.unwrap().block_on(case);
 }
 
-/// How many cases each test below draws: few, as each takes long, or what `PROPTEST_CASES` asks for.
+/// How many cases each half below draws: few, as each takes long, or half of what `PROPTEST_CASES`
+/// asks for.
 fn cases() -> u32 {
     let asked = std::env::var("PROPTEST_CASES").ok();
-    asked.map_or(10, |cases| cases.parse().unwrap())
+    asked.map_or(5, |cases| cases.parse::<u32>().unwrap().div_ceil(2))
 }
 
-/// The file of the seeds that one test found. By default the tests of a source file share one, and each
-/// plays the seeds of all.
+/// The file of the seeds that one half of a test found. By default the tests of a source file share one,
+/// and each plays the seeds of all.
 macro_rules! seeds_of {
-    ($test:literal) => {
+    ($test:literal, $half:literal) => {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/proptest-regressions/matching/bill_links/answered/ways/turns/",
             $test,
+            $half,
             ".txt"
         )
     };
 }
 use seeds_of;
+
+/// A test in two halves that run side by side, as a whole one comes near the 30 s it has on a slow
+/// machine. Each has its own seeds.
+macro_rules! in_halves {
+    ($(#[$doc:meta])* fn $name:ident($($drawn:tt)+) $case:block of $seeds:literal) => {
+        $(#[$doc])*
+        mod $name {
+            use super::*;
+
+            proptest! {
+                #![proptest_config(config(seeds_of!($seeds, "_1")))]
+
+                #[test]
+                fn first_half($($drawn)+) $case
+            }
+
+            proptest! {
+                #![proptest_config(config(seeds_of!($seeds, "_2")))]
+
+                #[test]
+                fn second_half($($drawn)+) $case
+            }
+        }
+    };
+}
+use in_halves;
 
 /// A case that fails is made shorter for 5 s at most, unless `PROPTEST_MAX_SHRINK_TIME` asks for
 /// another time: nextest ends a test after 30 s, and what it ends never prints its case and seed.
@@ -759,42 +787,30 @@ fn config(seeds: &'static str) -> Config {
 // A member and an agent take turns in every way there is to say something of a bill or to change
 // what it rests on. After each of the agent's, every word of the member's is as it was, and so is
 // each bill they answered for, on the day it has since. Four tests, so that they run side by side.
-proptest! {
-    #![proptest_config(config(seeds_of!("monthly")))]
-
+in_halves! {
     /// The rent is due every month when the turns begin, in November.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_monthly_bills(turns in turns()) {
         hold(false, false, turns);
-    }
+    } of "monthly"
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("settled_monthly")))]
-
+in_halves! {
     /// The same once November is over and settled.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_settled_monthly_bills(turns in turns()) {
         hold(false, true, turns);
-    }
+    } of "settled_monthly"
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("weekly")))]
-
+in_halves! {
     /// The rent is due every week when the turns begin, in November.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_weekly_bills(turns in turns()) {
         hold(true, false, turns);
-    }
+    } of "weekly"
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("settled_weekly")))]
-
+in_halves! {
     /// The same once November is over and settled.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_settled_weekly_bills(turns in turns()) {
         hold(true, true, turns);
-    }
+    } of "settled_weekly"
 }
