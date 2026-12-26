@@ -264,7 +264,15 @@ pub(super) fn reduce_with(
             let read = old_rule::read(input, end_exclusive, spent_through, closed)?;
             (Arc::new(read.answers), read.refund_cautions)
         }
-        BillsSource::HandedIn(bills) => (Arc::clone(bills), Vec::new()),
+        BillsSource::HandedIn(bills) => {
+            let refunds = bills.refunds().iter();
+            let cautions = refunds.map(|refund| Caution::RefundBesidePaidBill {
+                category: refund.category,
+                transaction: refund.transaction,
+                amount: refund.amount,
+            });
+            (Arc::clone(bills), cautions.collect())
+        }
     };
 
     let (mut by_item, kept) = with_bills(input, &answers);

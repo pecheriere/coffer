@@ -31,6 +31,9 @@ use crate::bills::{
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::plan::PlanSchedule;
+use refunds::Refunds;
+
+mod refunds;
 
 /// The bills of `input`, at its `as_of`, from what is `stored` of them on its `day`, today. A
 /// hypothetical item has none: nothing is linked to it, and it owes from `as_of`.
@@ -79,8 +82,12 @@ pub fn stored_bills(mut stored: BillsInput, input: &ForecastInput) -> Result<Bil
     if bills.iter().any(is_lost) {
         return Err(ForecastError::IncompleteInput);
     }
-    let taken = TakenFromBudgets::of_payments(taken(&bills, input));
-    Ok(bills.for_a_forecast(taken, read.through))
+    let refunds = Refunds::read(&bills, input);
+    let mut taken = taken(&bills, input);
+    taken.extend(refunds.kept_off);
+    taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
+    let taken = TakenFromBudgets::of_payments(taken);
+    Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
 }
 
 /// The bills that somebody spoke of or that a payment is linked to, whether or not it counts.

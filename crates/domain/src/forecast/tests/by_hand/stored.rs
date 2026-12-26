@@ -264,28 +264,276 @@ fn an_old_bill_still_owed_is_held_at_what_it_was() {
     assert_eq!(stored.build(), Err(ForecastError::IncompleteInput));
 }
 
-/// Two bills of last month are open 60 days later. Nothing is held for them, so nothing is said to
-/// be.
+/// A bill of last month is still open 60 days later. Nothing is held for it any more, so it isn't
+/// said to need 0.
 #[test]
 fn an_open_bill_that_is_no_longer_held_is_not_said_to_need_nothing() {
     let roof = one_off("Roof", usd(1_000), NOV_1, CategoryId::new());
-    let mut stored = Stored::on(date(2026, 12, 31));
-    stored.bill(&[&roof], NOV_1);
-    let answers = stored.answers();
-    let cautions = answers.forecast.cautions.iter();
-    let said = cautions.filter(|one| matches!(one, Caution::BillUnpaidLastMonth { .. }));
-    assert_eq!(said.count(), 0);
-    assert_eq!(need(&answers), 0);
+    for (today, held) in [(date(2026, 12, 30), 1_000), (date(2026, 12, 31), 0)] {
+        let mut stored = Stored::on(today);
+        stored.bill(&[&roof], NOV_1);
+        let answers = stored.answers();
+        let cautions = answers.forecast.cautions.iter();
+        let said: Vec<Money> = cautions
+            .filter_map(|one| match one {
+                Caution::BillUnpaidLastMonth { amount, .. } => Some(*amount),
+                _ => None,
+            })
+            .collect();
+        let expected: &[Money] = if held > 0 { &[usd(held)] } else { &[] };
+        assert_eq!(said, expected, "{today}");
+        assert_eq!(need(&answers), held, "{today}");
+    }
+}
 
-    stored.forecast.as_of = date(2026, 12, 30);
+/// The refunds said to be beside a paid bill, with what came back.
+fn refunds(answers: &Answers) -> Vec<(TransactionId, Money)> {
+    let cautions = answers.forecast.cautions.iter();
+    let refunds = cautions.filter_map(|one| match one {
+        Caution::RefundBesidePaidBill {
+            transaction,
+            amount,
+            ..
+        } => Some((*transaction, *amount)),
+        _ => None,
+    });
+    refunds.collect()
+}
+
+/// Rent of 1,000 is paid and comes back, beside 200 of groceries.
+#[test]
+fn a_paid_bill_that_is_refunded_stays_paid_and_no_budget_gains() {
+    let category = CategoryId::new();
+    let rent = monthly("Rent", usd(1_000), date(2026, 1, 10), category);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&rent], NOV_1);
+    stored.plan(&[&groceries(category)]);
+    stored.pay(NOV_9, &rent, NOV_10);
+    stored.spend(NOV_12, usd(200), category);
+    let refund = stored.spend(NOV_12, usd(-1_000), category);
+
     let answers = stored.answers();
-    let caution = Caution::BillUnpaidLastMonth {
-        item: roof.source,
-        on: NOV_1,
-        amount: usd(1_000),
-    };
-    assert!(answers.forecast.cautions.contains(&caution));
-    assert_eq!(need(&answers), 1_000);
+    assert_eq!(answers.figures("Rent"), [1_000, 1_000, 0, 0]);
+    assert_eq!(answers.figures("Groceries"), [500, 200, 300, 0]);
+    assert_eq!(refunds(&answers), [(refund, usd(1_000))]);
+
+    // Said to be still owed, its payment isn't its own any more. It and the refund cancel out.
+    stored.bills.links.clear();
+    stored.say(&rent, NOV_10, BillSaid::StillOwed);
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Rent"), [1_000, 0, 1_000, 0]);
+    assert_eq!(answers.figures("Groceries"), [500, 200, 300, 0]);
+}
+
+/// Of 1,000, 600 paid a repair and 400 were groceries. What comes back is the groceries' first.
+#[test]
+fn a_refund_is_first_what_the_budget_spent_of_the_payment() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(600), NOV_10, category);
+    for back in [400, 700] {
+        let mut stored = Stored::on(AS_OF);
+        stored.bill(&[&repair], NOV_1);
+        stored.plan(&[&groceries(category)]);
+        let paid = stored.spend(NOV_9, usd(1_000), category);
+        stored.link(paid, &repair, NOV_10, 600);
+        let refund = stored.spend(NOV_12, usd(-back), category);
+        let answers = stored.answers();
+        assert_eq!(answers.figures("Groceries"), [500, 0, 500, 0], "{back}");
+        assert_eq!(refunds(&answers), [(refund, usd(back))], "{back}");
+    }
+}
+
+/// 300 of a rent of 1,000 were paid and came back, beside 300 of groceries. Only 700 are held for
+/// the rent, so the 300 that may be owed again stay in what the groceries need.
+#[test]
+fn a_refund_of_a_part_payment_lowers_no_need() {
+    let category = CategoryId::new();
+    let rent = monthly("Rent", usd(1_000), date(2026, 1, 20), category);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&rent], NOV_1);
+    stored.plan(&[&groceries(category)]);
+    stored.spend(NOV_12, usd(300), category);
+    let part = stored.spend(date(2026, 11, 13), usd(300), category);
+    stored.link(part, &rent, NOV_20, 300);
+    let refund = stored.spend(date(2026, 11, 14), usd(-300), category);
+
+    let answers = stored.answers();
+    assert_eq!(answers.bucket("Rent").left, usd(700));
+    assert_eq!(answers.bucket("Groceries").left, usd(500));
+    assert_eq!(refunds(&answers), [(refund, usd(300))]);
+}
+
+/// The roof was paid in August, before the days whose spending the forecast reads.
+#[test]
+fn a_refund_of_an_old_payment_is_no_budgets_either() {
+    let category = CategoryId::new();
+    let aug_10 = date(2026, 8, 10);
+    let roof = one_off("Roof", usd(1_000), aug_10, category);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&roof], date(2026, 8, 1));
+    stored.plan(&[&groceries(category)]);
+    stored.pay(aug_10, &roof, aug_10);
+    stored.forecast.spent_transactions.clear();
+    let refund = stored.spend(NOV_12, usd(-1_000), category);
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Groceries"), [500, 0, 500, 0]);
+    assert_eq!(refunds(&answers), [(refund, usd(1_000))]);
+}
+
+/// Groceries of 200 that come back are the groceries', and say nothing of the rent.
+#[test]
+fn a_refund_of_a_purchase_is_the_budgets() {
+    let category = CategoryId::new();
+    let rent = monthly("Rent", usd(1_000), date(2026, 1, 10), category);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&rent], NOV_1);
+    stored.plan(&[&groceries(category)]);
+    stored.pay(NOV_9, &rent, NOV_10);
+    stored.spend(NOV_12, usd(200), category);
+    stored.spend(date(2026, 11, 14), usd(-200), category);
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Groceries"), [500, 0, 500, 0]);
+    assert_eq!(refunds(&answers), []);
+}
+
+/// What holds of any stored bills, on any day asked about.
+mod properties {
+    use jiff::ToSpan;
+    use jiff::civil::{Date, date};
+    use proptest::{collection, prop_assert, prop_assert_eq, proptest};
+
+    use super::{Stored, groceries};
+    use crate::bills::{BillId, BillSaid, BillState, DueDate, SAME_AMOUNT_DAYS};
+    use crate::forecast::tests::{every, every_month, stored as item_of, usd};
+    use crate::forecast::{ItemInput, compute_forecast};
+    use crate::ids::CategoryId;
+    use crate::plan::{IntervalUnit, PlanSchedule, PlanSpending};
+
+    const OWED_FROM: Date = date(2026, 9, 1);
+
+    /// A kind, an amount, which category, the day of the first date, and for each date what was said
+    /// of it, how many percent were paid and what the payment had beside that.
+    type Made = (u8, i64, usize, i64, Vec<(u8, i64, i64)>);
+
+    fn plan(household: &mut Stored, categories: [CategoryId; 2], made: Made) {
+        let (kind, amount, category, offset, fates) = made;
+        let category = categories[category];
+        let anchor = OWED_FROM.checked_add(offset.days()).unwrap();
+        let schedule = match kind {
+            0 => PlanSchedule::OneOff { on: anchor },
+            1 => every_month(anchor),
+            _ => every(2, IntervalUnit::Weeks, anchor),
+        };
+        let item = ItemInput {
+            category: Some(category),
+            ..item_of("Item", usd(amount), schedule)
+        };
+        household.bill(&[&item], OWED_FROM);
+        let made = household.bills.items.last().unwrap();
+        let dates: Vec<Date> = made.dates.iter().map(DueDate::on).collect();
+        for (on, (fate, percent, beside)) in dates.into_iter().zip(fates) {
+            let said = match fate {
+                0 => Some(BillSaid::PaidInFull),
+                1 => Some(BillSaid::PaidAnotherWay),
+                2 => Some(BillSaid::Skipped),
+                3 | 4 => Some(BillSaid::StillOwed),
+                _ => None,
+            };
+            if let Some(said) = said {
+                household.say(&item, on, said);
+            }
+            if fate % 2 == 0 {
+                let part = (amount * percent / 100).max(1);
+                let paid = household.spend(on, usd(part + beside), category);
+                household.link(paid, &item, on, part);
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn each_bill_and_each_payment_add_up(
+            (day, shift, raised) in (0_i64..60, -20_i64..70, 0_i64..3_000),
+            items in collection::vec(
+                (
+                    0_u8..3,
+                    1_i64..5_000,
+                    0_usize..2,
+                    0_i64..28,
+                    collection::vec((0_u8..9, 1_i64..150, 0_i64..500), 14),
+                ),
+                1..4,
+            ),
+            others in collection::vec((0_i64..100, -3_000_i64..5_000, 0_usize..2), 0..6),
+        ) {
+            let today = date(2026, 11, 1).checked_add(day.days()).unwrap();
+            let as_of = today.checked_add(shift.days()).unwrap();
+            let categories = [CategoryId::new(), CategoryId::new()];
+            let mut household = Stored::on(today);
+            for made in items {
+                plan(&mut household, categories, made);
+            }
+            // The plan changed since for what nothing was said of.
+            for item in &mut household.forecast.items {
+                item.amount.minor_units += raised;
+            }
+            for category in categories {
+                household.plan(&[&groceries(category)]);
+            }
+            for (on, minor, category) in others {
+                if minor != 0 {
+                    let on = OWED_FROM.checked_add(on.days()).unwrap();
+                    household.spend(on, usd(minor), categories[category]);
+                }
+            }
+            household.forecast.as_of = as_of;
+            household.forecast.spent_transactions.retain(|row| row.posted_on <= as_of);
+            let bills = household.build().unwrap();
+
+            for bill in bills.iter() {
+                let [held, left, amount] =
+                    [bill.held_minor, bill.left_minor, bill.amount.minor_units];
+                prop_assert!(0 <= held && held <= left && left <= amount);
+                let is_open = matches!(bill.state, BillState::ToCome | BillState::Open);
+                prop_assert_eq!(is_open, bill.closed_by.is_none());
+                prop_assert!(is_open || left == 0 && !bill.is_held);
+                prop_assert_eq!(held, if bill.is_held { left } else { 0 });
+            }
+            let through = today.max(as_of).checked_add(SAME_AMOUNT_DAYS.days()).unwrap();
+            let planned = household.forecast.items.iter();
+            for item in planned.filter(|item| item.spending != Some(PlanSpending::Budget)) {
+                for on in item.occurrences(OWED_FROM, through) {
+                    prop_assert!(bills.get(BillId { item: id_of(item), on }).is_some());
+                }
+            }
+
+            let paid_with = || bills.iter().flat_map(|bill| &bill.paid_by);
+            for row in &household.forecast.spent_transactions {
+                if row.spent_minor < 0 {
+                    continue;
+                }
+                let of_bills = bills.taken().payments().iter();
+                let of_bills = of_bills.filter(|one| one.transaction == row.transaction);
+                let of_bills: i64 = of_bills.map(|one| one.amount.minor_units).sum();
+                let of_budgets = bills.spending().iter();
+                let of_budgets = of_budgets.filter(|one| one.transaction == row.transaction);
+                let of_budgets: i64 = of_budgets.map(|one| one.amount.minor_units).sum();
+                prop_assert_eq!(of_bills + of_budgets, row.spent_minor);
+                let paid = paid_with().filter(|one| one.transaction == row.transaction);
+                let paid: i64 = paid.map(|one| one.amount_minor).sum();
+                prop_assert!(paid <= of_bills);
+            }
+
+            let forecast = compute_forecast(&household.input()).unwrap();
+            let unpaid: i64 = forecast.items.iter().map(|line| line.unpaid.minor_units).sum();
+            let late = bills.iter().filter(|bill| bill.id.on < as_of);
+            prop_assert_eq!(unpaid, late.map(|bill| bill.held_minor).sum::<i64>());
+        }
+    }
+
+    fn id_of(item: &ItemInput) -> crate::ids::PlannedItemId {
+        super::id(item)
+    }
 }
 
 /// The bills are stored for two months, and a year of them is coming.

@@ -24,7 +24,7 @@ use jiff::Span;
 use jiff::civil::Date;
 
 use super::bill_matching::{
-    BILL_EARLY_PAYMENT_DAYS, Bill, Matching, Seen, after_refunds, payments_read_from,
+    BILL_EARLY_PAYMENT_DAYS, Bill, Matching, Refunded, Seen, after_refunds, payments_read_from,
 };
 use super::old_rule::{budgets_of, taken_of};
 use super::reduction::PoolKey;
@@ -162,7 +162,11 @@ pub fn record_months(input: MonthsInput) -> Result<MonthsRecord, ForecastError> 
 
     rows.sort_by_key(|row| (row.posted_on, row.transaction, row.category));
     let order: Vec<usize> = (0..rows.len()).collect();
-    let (left, refunds_alone) = after_refunds(&rows, &order, |refund| match refunds {
+    let Refunded {
+        left,
+        uncounted: refunds_alone,
+        ..
+    } = after_refunds(&rows, &order, |refund| match refunds {
         RefundsUndo::AnyMonthThrough(day) if refund.posted_on <= day => Date::MIN,
         _ => refund.posted_on.first_of_month(),
     });

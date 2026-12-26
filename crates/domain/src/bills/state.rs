@@ -86,6 +86,16 @@ pub struct PaidWith {
     pub amount_minor: i64,
 }
 
+/// Money that came back in a category where a bill was paid, and may be of that payment. The bill
+/// stays as it is until somebody says that it is still owed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundBesideBill {
+    pub transaction: TransactionId,
+    pub category: CategoryId,
+    /// What came back, above 0.
+    pub amount: Money,
+}
+
 /// A date of an item from before the history began: it owes nothing, whether or not a payment is
 /// linked to it. By today's rules it is in [`Bills::iter`] too, marked
 /// [`before_history`](ByTodaysRules::before_history), so whoever reads both leaves out one of the
@@ -134,18 +144,31 @@ pub struct Bills {
     spending: Vec<BudgetSpending>,
     not_counted: Vec<LinkNotCounted>,
     taken: TakenFromBudgets,
+    refunds: Vec<RefundBesideBill>,
     read_through: Option<Date>,
 }
 
 impl Bills {
-    /// These, read for one forecast: they take `taken` off its budgets, and hold every date that is
-    /// a bill through the day `read_through`.
-    pub(crate) fn for_a_forecast(self, taken: TakenFromBudgets, read_through: Date) -> Self {
+    /// These, read for one forecast: they take `taken` off its budgets, have `refunds` beside them,
+    /// and hold every date that is a bill through the day `read_through`.
+    pub(crate) fn for_a_forecast(
+        self,
+        taken: TakenFromBudgets,
+        refunds: Vec<RefundBesideBill>,
+        read_through: Date,
+    ) -> Self {
         Self {
             taken,
+            refunds,
             read_through: Some(read_through),
             ..self
         }
+    }
+
+    /// The refunds that may be of what paid a bill, by day. Only those read for a forecast have any.
+    #[must_use]
+    pub fn refunds(&self) -> &[RefundBesideBill] {
+        &self.refunds
     }
 
     /// The last day through which a date of an item that isn't among these is no bill, whether or
@@ -188,6 +211,7 @@ impl Bills {
             spending: Vec::new(),
             not_counted: Vec::new(),
             taken,
+            refunds: Vec::new(),
             read_through: None,
         }
     }
@@ -224,6 +248,7 @@ impl Bills {
             spending: shares.spending(),
             taken: TakenFromBudgets::of_payments(shares.taken()),
             not_counted: book.not_counted,
+            refunds: Vec::new(),
             read_through: None,
         }
     }

@@ -35,9 +35,10 @@ pub use doubts::{Blocker, Caution};
 pub enum BillsSource {
     /// The old rule, which matches [`ForecastInput::spent_transactions`] to the bills on each read.
     OldRule,
-    /// These, as they are, with what they take off budgets: nothing is matched, so no refund is said
-    /// to be [beside a paid bill](Caution::RefundBesidePaidBill). The server hands in none before
-    /// step 9 of the bill matching design.
+    /// These, as they are, with what they take off budgets and the refunds they say are [beside a
+    /// paid bill](Caution::RefundBesidePaidBill): nothing is matched.
+    /// [`stored_bills`](fn@super::stored_bills) makes them for this input's `as_of`. The server hands
+    /// in none before step 9 of the bill matching design.
     HandedIn(Arc<Bills>),
 }
 
