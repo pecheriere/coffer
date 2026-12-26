@@ -33,6 +33,11 @@ struct Kept {
     /// What it cost when it last had a day.
     costs: Amount,
     off: BTreeMap<TransactionId, Off>,
+    /// Whether anything ever closed it.
+    was_closed: bool,
+    /// Its payments that are left out for now, each with those that were linked to the bill as it was
+    /// left out and are still.
+    out: BTreeMap<TransactionId, BTreeSet<TransactionId>>,
 }
 
 impl Kept {
@@ -40,7 +45,81 @@ impl Kept {
         Self {
             costs: costs(bill),
             off: BTreeMap::new(),
+            was_closed: Self::is_closed_by_payments(bill),
+            out: BTreeMap::new(),
         }
+    }
+
+    /// Whether what counts for `bill` closes it, and no word alone: a bill that somebody skipped, or
+    /// paid another way, was never paid by the payments that are linked to it.
+    fn is_closed_by_payments(bill: &Bill) -> bool {
+        bill.shown["state"] == "paid"
+            && bill.shown["answer"]["said"] != "paid_another_way"
+            && !all(&bill.shown["payments"]).is_empty()
+    }
+
+    /// Takes in which payments of the bill a turn left out, and which were linked to it by then. One that
+    /// is merged into another goes on as that one.
+    fn leaves_out(&mut self, (bill, now): (BillId, BillId), (had, has): (&Payments, &Payments)) {
+        let before: BTreeSet<_> = had.of(bill).map(|link| link.transaction).collect();
+        let linked: BTreeSet<_> = has.of(now).map(|link| link.transaction).collect();
+        let new: Vec<_> = linked.difference(&before).copied().collect();
+        for gone in had.gone(has) {
+            if let Some(beside) = self.out.remove(&gone) {
+                self.out.extend(new.iter().map(|id| (*id, beside.clone())));
+            }
+            for beside in self.out.values_mut() {
+                if beside.contains(&gone) {
+                    beside.extend(&new);
+                }
+            }
+        }
+        let is_out = |id: &TransactionId| linked.contains(id) && has.left_out.contains(id);
+        self.out.retain(|id, _| is_out(id));
+        for id in linked.iter().filter(|id| is_out(id)) {
+            self.out.entry(*id).or_insert_with(|| before.clone());
+        }
+        for beside in self.out.values_mut() {
+            beside.retain(|id| linked.contains(id));
+        }
+    }
+
+    /// Whether coffer's own `link`, whose payment counts again since this turn, may go (§7): others paid
+    /// the bill meanwhile, or nothing ever closed it, so that it is judged by what is planned now.
+    ///
+    /// Others paid it if they come to all it costs. One that is closed for less is so by any payment:
+    /// there one that was linked since has to close it, and none that paid it all along.
+    fn may_let_go(&self, link: &BillPaymentRecord, now: Option<&Bill>, has: &Payments) -> bool {
+        let id = link.transaction;
+        let Some(beside) = self.out.get(&id) else {
+            return false;
+        };
+        if !is_coffers(link) || has.left_out.contains(&id) {
+            return false;
+        }
+        if !self.was_closed {
+            return true;
+        }
+        let closes_for_less = now.is_some_and(|bill| {
+            bill.shown["approximate"] == true || bill.shown["answer"]["said"] == "paid_in_full"
+        });
+        let paid = has.paid_of(link.bill);
+        let counted = |id: &TransactionId| *id != link.transaction && !has.left_out.contains(id);
+        let come_to = |is_one: &dyn Fn(&TransactionId) -> bool| -> i64 {
+            let paid = paid.iter().filter(|(id, _)| counted(id) && is_one(id));
+            paid.map(|(_, minor)| minor).sum()
+        };
+        let covers = |sum: i64| self.costs.currency == "USD" && sum >= self.costs.minor;
+        let close = |is_one: &dyn Fn(&TransactionId) -> bool| {
+            let mut links = has.of(link.bill);
+            let is_all = closes_for_less
+                || links
+                    .any(|one| one.closes && counted(&one.transaction) && is_one(&one.transaction));
+            let sum = come_to(is_one);
+            covers(sum) || is_all && sum > 0
+        };
+        covers(come_to(&|_| true))
+            || close(&|id| !beside.contains(id)) && !close(&|id| beside.contains(id))
     }
 
     /// What banks took off the payments that pay it still.
@@ -246,8 +325,17 @@ impl Corrected {
                 } else {
                     Paid::Not
                 };
+                // Once somebody takes a payment from it that it needs beside those left out for now, as
+                // by taking its name off, it is open for that, and no more one that was closed.
+                let is_all = shown.shown["answer"]["said"] == "paid_in_full"
+                    || has.of(now).any(|link| link.closes);
+                let is_paid_but_for_now =
+                    kept.stands(&pays) != Paid::Not || is_all && pays.values().sum::<i64>() > 0;
+                kept.was_closed = Kept::is_closed_by_payments(shown)
+                    || kept.was_closed && is_paid_but_for_now;
                 kept.is_shown(shown, (stood, kept.stands(&pays)));
             }
+            kept.leaves_out((bill, now), (had, has));
             self.0.insert(now, kept);
         }
         self.adds(item, is);
@@ -327,8 +415,9 @@ impl Kept {
         if !is.is_paused && self.is_judged_for_too_little(bill, (was, is), (had, has), &pays) {
             return;
         }
+        let now = is.bills.get(&bill.on);
         for link in follow.of(bill) {
-            let stays = has.links.contains(link);
+            let stays = has.links.contains(link) || self.may_let_go(link, now, has);
             assert!(stays, "a bank's correction took or changed a link");
         }
         let Some((before, now)) = bills else {

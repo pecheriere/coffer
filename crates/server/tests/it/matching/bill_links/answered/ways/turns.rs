@@ -8,6 +8,7 @@ use coffer_store::BillItemSaid;
 
 use super::*;
 
+mod ahead;
 mod bank;
 mod kinds;
 mod listed;
@@ -619,6 +620,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             listed.after(&home, one, true).await;
             home.rent.world.server.clock.advance(second);
         }
+        let ahead = home.links_ahead().await;
         let done = if one.is_a_banks() {
             home.banks_turn(one).await;
             Ok(())
@@ -628,6 +630,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
         let is_failure =
             |error: &LedgerError| matches!(error, LedgerError::Internal(_) | LedgerError::Store(_));
         assert!(!done.as_ref().is_err_and(is_failure), "a turn failed");
+        home.links_wait_for_their_day(one, &ahead).await;
         home.rent.taking_up_is_as_tried().await;
         if one.kind == DELETES && done.is_ok() {
             let of_storage = before.of_storage();

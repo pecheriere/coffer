@@ -169,6 +169,8 @@ CREATE TABLE bill_payments (
 | `bill_names (item_id, words)` | A name, `sells_more`, `proposed` or `confirmed`, by which member and agent and when, for a confirmed one too. A proposed one also holds whether it is proposed that the bill is approximate |
 | `bill_payments.closes` | Whether the link pays its bill whole, whatever its amount. A link gets it, whoever made it, once its payment is posted and not withdrawn while its bill is marked approximate. Made in step 6 |
 | `bill_payments.left_out` | Whether the payment of coffer's own link counted for nothing when bills were last matched, so that the matching sees that it counts again (§7) |
+| `bill_payments.left_out_at` | Since when it counts for nothing, set and cleared with `left_out`. A link left out before the upgrade that brought it is so since the last link there was then: in doubt no payment came meanwhile |
+| `bill_payments.linked_at` | When the link was first made, once it was written anew: `created_at` is then of the last time. A confirmation or a merge makes no new link |
 | `bill_marks (item_id, state)` | Whether the bill is approximate: what was said last, and what an agent proposes while nobody answered, by whom and when. The only place of the mark, so that no version of the item's values changes it. Made in step 6 |
 | `bill_names_changed (item_id)` | How many times the names or the mark of a bill were changed, which its `revision` is made from. Made in step 6 |
 | `planned_item_versions.is_approximate` | Nothing any more: step 2 made it for the mark, before step 6 gave that its own table |
@@ -452,7 +454,14 @@ keeps its link from counting while it stands. Whether a bill was paid, and at wh
 link that is to be judged again waits until its payment counts again. Only somebody's refusal takes it off at once.
 
 **A payment that counts again pays its bill only if no others closed it meanwhile.** If they did, coffer's own link of it goes and it is
-spending, matched like any other. A link that a person or an agent made never goes by itself. The matching looks for such payments
+spending, matched like any other. A link that a person or an agent made never goes by itself.
+Others closed it if they come to all it costs. Any payment closes a bill that is approximate, or of which somebody said "that was all of it".
+Of such a bill the link goes only if a payment linked since it was left out closes the bill, and none that paid it all along does.
+Example: 500 and 300 paid a rent of 1,000 that is approximate. The bank dates the 500 on a day to come, and then back: both pay the rent, as before.
+Had only the 500 paid it, and the 300 come while they were left out, the 300 would have closed it and the 500 would be free.
+What nobody ever paid whole is an open bill, and so is one that lost a payment it needed, as when its name was taken off. Its links are judged at what is
+planned now, once their payments count again, as if they had counted all along. A bill that somebody skipped, or said was paid another way, is closed by that word and by no payment.
+The matching looks for such payments
 among those the write noted, those of the items it noted, those already marked `left_out` and those dated after today, never
 among all links: a change to an account notes every item, so it does look at them all. A payment that is left out as its day hasn't come, by the
 bank's date or because the household's zone went back a day, waits in `bills_to_match`, and the job looks at it when that day comes.

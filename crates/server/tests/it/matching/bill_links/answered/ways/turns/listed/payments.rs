@@ -45,6 +45,9 @@ pub(super) struct Payments {
     /// The items that somebody said a payment doesn't pay, with the weight of their word. coffer's link
     /// to such an item goes only once the item isn't paused any more, and pays nothing until then.
     refused: BTreeMap<(TransactionId, PlannedItemId), u8>,
+    /// Those that count for nothing for now: of a day to come, on an account that is left out, or
+    /// maybe duplicates.
+    pub(super) left_out: BTreeSet<TransactionId>,
 }
 
 fn weight_of(by: SaidBy) -> u8 {
@@ -89,10 +92,23 @@ impl Payments {
                 Err(error) => panic!("a payment can't be read: {error:?}"),
             }
         }
+        let today = tx.day_of_matching().await.unwrap().unwrap();
+        let mut left_out = BTreeSet::new();
+        for id in all.keys() {
+            let stored = tx.get_transaction(*id).await.unwrap();
+            let account = tx.get_account(stored.account).await.unwrap();
+            if stored.posted_on > today
+                || !account.include_in_forecast
+                || stored.flags.contains(&TransactionFlag::PossibleDuplicate)
+            {
+                left_out.insert(*id);
+            }
+        }
         Self {
             all,
             links,
             refused,
+            left_out,
         }
     }
 
@@ -225,6 +241,7 @@ impl Payments {
             all: now.all.clone(),
             links,
             refused: now.refused.clone(),
+            left_out: now.left_out.clone(),
         }
     }
 }

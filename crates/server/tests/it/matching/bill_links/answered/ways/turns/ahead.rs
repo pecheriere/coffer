@@ -1,0 +1,202 @@
+//! Turns while a payment is of a day to come: its bank dates it later, or the household goes west.
+//! What becomes of coffer's own link of it waits for that day (bill matching design §7).
+
+use std::collections::BTreeSet;
+
+use proptest::sample::Index;
+
+use super::*;
+
+/// A payment and the bill that coffer linked it to.
+type Link = (TransactionId, BillId);
+
+impl Move {
+    /// Whether nobody says in it that a payment or a bill is something else, or takes a bill's day:
+    /// where a payment is filed, the name, whether the account counts, the zone, what is planned, a
+    /// pause, and all that a bank does but take a payment back.
+    fn ends_no_link_ahead(&self) -> bool {
+        self.is_a_banks() && self.kind != bank::TAKES_BACK
+            || self.kind == FILES
+            || self.kind == FILES_BACK
+            || (TAKES_THE_NAME_OFF..=LAST).contains(&self.kind)
+            || [13, 14, 23, COSTS_EUROS, COSTS_DOLLARS].contains(&self.kind)
+            || [COSTS_ABOUT_WHAT_IS_PAID, MARKS, UNMARKS, PAUSES, RESUMES].contains(&self.kind)
+    }
+}
+
+impl Household {
+    /// coffer's own links to payments of a day to come.
+    pub(super) async fn links_ahead(&self) -> BTreeSet<Link> {
+        let today = self.today().await;
+        let links = self.rent.stored().await.payments.into_iter();
+        let links = links.filter(|one| !matches!(one.made_by, LinkMadeBy::Person(_)));
+        let mut ahead = BTreeSet::new();
+        for link in links {
+            let store = &self.rent.world.server.store;
+            let paid = store.get_transaction(link.transaction).await.unwrap();
+            if paid.posted_on > today {
+                ahead.insert((link.transaction, link.bill));
+            }
+        }
+        ahead
+    }
+
+    /// Those of the links there `were` before the turn whose payment's day is still to come are there.
+    pub(super) async fn links_wait_for_their_day(&self, one: &Move, were: &BTreeSet<Link>) {
+        if were.is_empty() || !one.ends_no_link_ahead() {
+            return;
+        }
+        let today = self.today().await;
+        let are = self.links_ahead().await;
+        for link in were.difference(&are) {
+            let paid = self.rent.world.server.store.get_transaction(link.0).await;
+            let is_ahead = paid.unwrap().posted_on > today;
+            assert!(!is_ahead, "a link went before the day of its payment came");
+        }
+    }
+}
+
+/// A payment of the beginning goes ahead, by its bank or, the last, by the zone. What its link rests on
+/// is taken away, another amount is planned, all is put right again, and its day comes: of those any
+/// may be missing but the first.
+fn ahead_for_a_while() -> impl Strategy<Value = Vec<Move>> {
+    let rests_on = prop_oneof![
+        2 => Just((TAKES_THE_NAME_OFF, NAMES)),
+        2 => Just((FILES, FILES_BACK)),
+        1 => Just((MARKS, UNMARKS)),
+        1 => Just((LEAVES_THE_ACCOUNT_OUT, COUNTS_THE_ACCOUNT)),
+        1 => Just((bank::CORRECTS, bank::CORRECTS)),
+    ];
+    let plans = proptest::sample::select(vec![13, 23, COSTS_EUROS, COSTS_ABOUT_WHAT_IS_PAID]);
+    let are_there = proptest::array::uniform4(prop_oneof![3 => Just(true), 1 => Just(false)]);
+    let by_agents = proptest::array::uniform3(any::<bool>());
+    (0..3_usize, rests_on, plans, are_there, by_agents).prop_map(
+        |(payment, (goes, comes), plans, are_there, by_agents)| {
+            let (later, back) = if payment == 2 {
+                (MOVES_WEST, MOVES_EAST)
+            } else {
+                (bank::DATES_LATER, bank::DATES_BACK)
+            };
+            let [takes, changes, puts] = by_agents;
+            let turns = [
+                (later, false, true),
+                (goes, takes, are_there[0]),
+                (plans, changes, are_there[1]),
+                (comes, puts, are_there[2]),
+                (back, false, are_there[3]),
+            ];
+            let turns = turns.into_iter().filter(|(_, _, is_there)| *is_there);
+            let turns = turns.map(|(kind, by_agent, _)| Move {
+                kind,
+                payment,
+                on: 0,
+                // A bank's turn is nobody's.
+                by_agent: by_agent && kind != bank::CORRECTS,
+            });
+            turns.collect()
+        },
+    )
+}
+
+/// The turns there are, with payments that go ahead for a while somewhere among them.
+fn turns_ahead() -> impl Strategy<Value = Vec<Move>> {
+    let ahead = proptest::collection::vec((any::<Index>(), ahead_for_a_while()), 1..3);
+    (turns(), ahead).prop_map(|(mut turns, ahead)| {
+        for (at, some) in ahead {
+            let at = at.index(turns.len() + 1);
+            turns.splice(at..at, some);
+        }
+        turns
+    })
+}
+
+async fn play(is_weekly: bool, is_over: bool, turns: &[(usize, usize, usize, bool)]) {
+    let turns = turns.iter().map(|&(kind, payment, on, by_agent)| Move {
+        kind,
+        payment,
+        on,
+        by_agent,
+    });
+    members_words_stand(is_weekly, is_over, turns.collect()).await;
+}
+
+/// 500, 300 and 100 paid 900 of the rent of 1,000. The bank dates the 500 later, Alice takes the name
+/// off, plans a cent and gives the name again: the 300 pay that whole. So the 500 pay nothing of it
+/// once their day is back. She says that they did all the same, and skips the month.
+#[tokio::test]
+async fn a_payment_of_a_bill_never_paid_whole_lets_go_once_another_paid_it() {
+    let (plans_a_cent, paid_it, skips) = (23, 0, SETTLES[1]);
+    let turns = [
+        (bank::DATES_LATER, 0, 0, false),
+        (TAKES_THE_NAME_OFF, 0, 0, false),
+        (plans_a_cent, 0, 0, false),
+        (NAMES, 0, 0, false),
+        (bank::DATES_BACK, 0, 0, false),
+        (paid_it, 0, 0, false),
+        (skips, 0, 0, false),
+    ];
+    play(false, false, &turns).await;
+}
+
+/// 500 and 300 paid all of a rent of 800. The bank dates the 500 later, Alice takes the name off, plans
+/// a cent and gives the name again, and the 500 are dated back. The bank makes them 2 less, 1,200 are
+/// planned, and an agent and Alice say what they paid.
+#[tokio::test]
+async fn a_payment_of_a_bill_paid_whole_comes_back_after_its_name_did() {
+    let (plans_a_cent, plans_1_200, paid_it, by_2) = (23, 13, 0, 1);
+    let turns = [
+        (COSTS_ABOUT_WHAT_IS_PAID, 0, 0, false),
+        (bank::DATES_LATER, 0, 0, false),
+        (TAKES_THE_NAME_OFF, 0, 0, false),
+        (plans_a_cent, 0, 0, false),
+        (NAMES, 0, 0, false),
+        (bank::DATES_BACK, 0, 0, false),
+        (bank::CORRECTS, 0, by_2, false),
+        (plans_1_200, 0, 0, false),
+        (paid_it, 0, 1, true),
+        (paid_it, 0, 0, false),
+    ];
+    for is_weekly in [false, true] {
+        play(is_weekly, false, &turns).await;
+    }
+}
+
+/// November is over. Alice says that 50 of the 300 paid the rent, and an agent that this was all of it,
+/// with the 500. The bank dates the 500 later, Alice takes the name off, plans 1,200 and gives the name
+/// again, and the 500 are dated back: they closed the bill with the 50 all along, and pay it again.
+#[tokio::test]
+async fn a_payment_that_was_all_of_a_bill_with_another_pays_it_again() {
+    let plans_1_200 = 13;
+    let turns = [
+        (SHARES, 1, 2, false),
+        (ALL_OF_IT, 0, 0, true),
+        (bank::DATES_LATER, 0, 0, false),
+        (TAKES_THE_NAME_OFF, 0, 0, false),
+        (plans_1_200, 0, 0, false),
+        (NAMES, 0, 0, false),
+        (bank::DATES_BACK, 0, 0, false),
+    ];
+    for is_weekly in [false, true] {
+        play(is_weekly, true, &turns).await;
+    }
+}
+
+proptest! {
+    #![proptest_config(Config::with_cases(cases()))]
+
+    /// The rent is due every month, in November or once it is over and settled.
+    #[test]
+    fn no_turn_of_an_agents_changes_a_members_word_on_monthly_bills_paid_ahead(
+        (is_over, turns) in (any::<bool>(), turns_ahead())
+    ) {
+        hold(false, is_over, turns);
+    }
+
+    /// The same with a rent of every week.
+    #[test]
+    fn no_turn_of_an_agents_changes_a_members_word_on_weekly_bills_paid_ahead(
+        (is_over, turns) in (any::<bool>(), turns_ahead())
+    ) {
+        hold(true, is_over, turns);
+    }
+}
