@@ -283,7 +283,9 @@ nothing. If half a matching can't be taken back, the write isn't committed eithe
 **When matching an item fails,** because one of its rows can't be read, the write still commits and every other item is matched. The failing item's links
 stay, its open bills are held however old, and a payment with its name waits. The caution `bill_matching_failed` names
 the item and since when, and a job tries again. It is logged once, not at each try. The forecast is always given, and holds too much for that item until
-the cause is mended.
+the cause is mended. Where none of the item's dates can be read, the forecast takes them from the plan: those since 60 days before the day it is asked for, or since
+the first date that a link or an answer names if that is before, but for the months the item is known to have been paused through. Of a rent of 1,000 all that can be read is that August's was paid. In
+November, September's and October's are held too, however old, as nobody can say that they were paid. That may be too much, never too little.
 
 **A payment that can't be read** is no item's failure either: it is left out, logged once and tried again by the job. A link it
 has stays, its bill takes no other payment, and a change of plan reads that bill as paid.
@@ -530,6 +532,12 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
   of a budget of 500 there are 300 left. The rent stays paid, and the refund is said. While a bill of the charge is open, the
   budgets get the refund, so that the need doesn't fall with it.
+  A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
+  clothes taken back: a coat of 50 bought before it stays bought.
+- **What bills take comes off what the month really spent,** also when more came back. 200 of groceries were bought and 300 of last month's rent
+  came back: the month got 100 back, the 300 are no budget's, and 200 are spent.
+- **A what-if counts from the first day of the month it is asked in.** Earlier months keep their dates, as a change of plan never changes what was.
+  In that month each date is owed, those that are over too: lessons were a budget and become a bill of 1,000 due on the 10th, and on the 15th the 1,000 are held.
 - **Another `as_of`** counts the payments posted and shown by the balance on that day, the bills due by it and their
   60 days up to it, with today's answers.
 - **Planned income** (R9d) borrows its look-back from the matching that goes. The constant moves to
