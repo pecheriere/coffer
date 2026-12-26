@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use coffer_store::BillNameState;
 use proptest::sample::Index;
 
 use super::*;
@@ -212,7 +213,95 @@ async fn a_bill_that_another_payment_covers_stays_paid_at_what_it_was() {
     assert_eq!(home.of_november().await, json!(["paid", 1, 300, 0]));
 }
 
-/// November is over. Alice says that 50 of the 300 paid the rent, and an agent that this was all of it,
+/// Plays `turns` after a rent that costs about 1,000, which the 300 pay while the 500 are of a day to
+/// come, and of which Alice took the name off. Each comes with what it leaves of the first bill, or
+/// `Null` while the item is paused and shows none.
+async fn leaves_of_november(is_weekly: bool, turns: &[((usize, bool), Value)]) -> Household {
+    let begin = [
+        ((bank::DATES_LATER, false), json!(["open", 1_000, 300, 700])),
+        ((MARKS, false), json!(["paid", 1_000, 300, 0])),
+        (
+            (TAKES_THE_NAME_OFF, false),
+            json!(["open", 1_000, 0, 1_000]),
+        ),
+    ];
+    let turns: Vec<_> = begin.iter().chain(turns).collect();
+    let moves: Vec<_> = turns
+        .iter()
+        .map(|((kind, by_agent), _)| (*kind, 0, 0, *by_agent))
+        .collect();
+    let mut last = None;
+    for (at, (_, stands)) in turns.iter().enumerate() {
+        let home = play(is_weekly, false, &moves[..=at]).await;
+        if !stands.is_null() {
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+        last = Some(home);
+    }
+    last.unwrap()
+}
+
+/// 1,200 are planned and an agent gives the name that Alice took off, which is refused: no name is in
+/// force. So once the day of the 500 is back their link has nothing to rest on, nothing pays the rent,
+/// and it is open at the 1,200 planned now.
+#[tokio::test]
+async fn a_payment_whose_name_only_an_agent_gives_back_pays_nothing() {
+    let plans_1_200 = 13;
+    let is_open = json!(["open", 1_000, 0, 1_000]);
+    let turns = [
+        ((plans_1_200, false), is_open.clone()),
+        ((NAMES, true), is_open),
+        ((bank::DATES_BACK, false), json!(["open", 1_200, 0, 1_200])),
+    ];
+    for is_weekly in [false, true] {
+        let home = leaves_of_november(is_weekly, &turns).await;
+        let names = home.rent.stored().await.names;
+        let mut names = names.iter();
+        let is_in_force = names.any(|one| one.state == BillNameState::Confirmed);
+        assert!(
+            !is_in_force,
+            "an agent's name stands that a member took off"
+        );
+    }
+}
+
+/// The same without the agent, and Alice pauses the rent before the day of the 500 is back. Their link
+/// waits until she takes the rent up, and only then has nothing to rest on.
+#[tokio::test]
+async fn a_payment_without_a_name_goes_once_its_paused_bill_is_taken_up() {
+    let plans_1_200 = 13;
+    let turns = [
+        ((plans_1_200, false), json!(["open", 1_000, 0, 1_000])),
+        ((PAUSES, false), Value::Null),
+        ((bank::DATES_BACK, false), Value::Null),
+        ((RESUMES, false), json!(["open", 1_200, 0, 1_200])),
+    ];
+    leaves_of_november(false, &turns).await;
+}
+
+/// The rent of a cent is paid by the 300 alone while the 500 are of a day to come, and is paused as
+/// their day comes back. A pause is no reason to pay it twice: the 500 are free at once, and once Alice
+/// takes it up the 300 pay it all, as if it had never been paused.
+#[tokio::test]
+async fn a_payment_that_comes_back_to_a_paused_bill_is_free_if_others_paid_it() {
+    let (plans_a_cent, plans_1_200) = (23, 13);
+    let turns = [
+        (plans_a_cent, 0, 0, false),
+        (bank::DATES_LATER, 0, 0, false),
+        (plans_1_200, 0, 0, false),
+        (PAUSES, 0, 0, false),
+        (bank::DATES_BACK, 0, 0, false),
+        (RESUMES, 0, 0, false),
+    ];
+    let paused = play(false, false, &turns[..5]).await;
+    let paid: Vec<_> = paused.rent.links().await;
+    let paid: Vec<_> = paid.iter().map(|(_, minor, _)| *minor).collect();
+    assert_eq!(paid, [300]);
+    let home = play(false, false, &turns).await;
+    assert_eq!(home.of_november().await, json!(["paid", 1, 300, 0]));
+}
+
+/// November is over. Alice says that 50 of the 300 paid the rent,and an agent that this was all of it,
 /// with the 500. The bank dates the 500 later, Alice takes the name off, plans 1,200 and gives the name
 /// again, and the 500 are dated back: they closed the bill with the 50 all along, and pay it again.
 #[tokio::test]

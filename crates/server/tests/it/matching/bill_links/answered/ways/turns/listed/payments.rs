@@ -3,7 +3,9 @@
 
 use std::cmp::Reverse;
 
-use coffer_store::StoreError;
+use coffer_domain::bills::{BillName, PaymentWords};
+use coffer_domain::transactions::Payee;
+use coffer_store::{BillNameState, StoreError};
 
 use super::*;
 
@@ -48,6 +50,20 @@ pub(super) struct Payments {
     /// Those that count for nothing for now: of a day to come, on an account that is left out, or
     /// maybe duplicates.
     pub(super) left_out: BTreeSet<TransactionId>,
+    /// Those with coffer's link by a name to an item of which no name in force fits them any more. One
+    /// that is only proposed, or refused, is in force nowhere.
+    nameless: BTreeSet<(TransactionId, PlannedItemId)>,
+}
+
+/// Whether `name` fits any text that the bank wrote of the payment.
+fn is_named(stored: &coffer_store::TransactionRecord, name: &BillName) -> bool {
+    let payee = stored.imported_payee.as_ref().map(Payee::as_str);
+    let shown = PaymentWords::new(payee, Some(stored.raw_description.as_str()));
+    let records = stored.sources.iter().map(|one| {
+        let payee = one.fields.payee.as_ref().map(Payee::as_str);
+        PaymentWords::new(payee, Some(one.fields.description.as_str()))
+    });
+    records.chain([shown]).any(|words| name.fits(&words))
 }
 
 fn weight_of(by: SaidBy) -> u8 {
@@ -104,12 +120,30 @@ impl Payments {
                 left_out.insert(*id);
             }
         }
+        let mut names = stored.names;
+        names.retain(|one| one.state == BillNameState::Confirmed);
+        let mut nameless = BTreeSet::new();
+        for link in links.iter().filter(|one| one.made_by == LinkMadeBy::Name) {
+            let (id, item) = (link.transaction, link.bill.item);
+            let stored = tx.get_transaction(id).await.unwrap();
+            let mut of_item = names.iter().filter(|one| one.item == item);
+            if !of_item.any(|one| is_named(&stored, &one.name)) {
+                nameless.insert((id, item));
+            }
+        }
         Self {
             all,
             links,
             refused,
             left_out,
+            nameless,
         }
+    }
+
+    /// Whether no name in force of the item of `link`, which rests on one, fits its payment. Its names
+    /// are read with the links, so it is asked of those there were before the turn.
+    pub(super) fn is_nameless(&self, link: &BillPaymentRecord) -> bool {
+        self.nameless.contains(&(link.transaction, link.bill.item))
     }
 
     /// Whether nobody of more weight said that the payment of `link` doesn't pay its item.
@@ -242,6 +276,7 @@ impl Payments {
             links,
             refused: now.refused.clone(),
             left_out: now.left_out.clone(),
+            nameless: now.nameless.clone(),
         }
     }
 }

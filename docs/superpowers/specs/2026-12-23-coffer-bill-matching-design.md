@@ -461,6 +461,7 @@ Example: 500 and 300 paid a rent of 1,000 that is approximate. The bank dates th
 Had only the 500 paid it, and the 300 come while they were left out, the 300 would have closed it and the 500 would be free.
 What nobody ever paid whole is an open bill, and so is one that lost a payment it needed, as when its name was taken off. Its links are judged at what is
 planned now, once their payments count again, as if they had counted all along. A bill that somebody skipped, or said was paid another way, is closed by that word and by no payment.
+A pause changes nothing of this: a payment whose bill others paid is free as it counts again. Only what its link rests on, such as a name that was taken off, is asked once the item is taken up.
 The matching looks for such payments
 among those the write noted, those of the items it noted, those already marked `left_out` and those dated after today, never
 among all links: a change to an account notes every item, so it does look at them all. A payment that is left out as its day hasn't come, by the

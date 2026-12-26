@@ -73,11 +73,12 @@ impl Kept {
     }
 
     /// Takes in which payments of the bill a turn left out, which were linked to it by then, and whether
-    /// it took the name off since. One that is merged into another goes on as that one.
+    /// it took the name off since. One that is merged into another goes on as that one. Whether one that
+    /// counts again has a name to rest on is only asked once the item isn't paused: until then it `waits`.
     fn leaves_out(
         &mut self,
         one: &Move,
-        (bill, now): (BillId, BillId),
+        (bill, now, waits): (BillId, BillId, bool),
         (had, has): (&Payments, &Payments),
     ) {
         let before: BTreeSet<_> = had.of(bill).map(|link| link.transaction).collect();
@@ -94,13 +95,17 @@ impl Kept {
             }
         }
         let is_out = |id: &TransactionId| linked.contains(id) && has.left_out.contains(id);
-        self.out.retain(|id, _| is_out(id));
+        self.out
+            .retain(|id, _| is_out(id) || waits && linked.contains(id));
         for id in linked.iter().filter(|id| is_out(id)) {
-            let beside = before.clone();
-            self.out.entry(*id).or_insert_with(|| Out {
-                beside,
+            let out = self.out.entry(*id).or_insert_with(|| Out {
+                beside: before.clone(),
                 lost_its_name: false,
             });
+            // It had come back while the item was paused, and is left out anew.
+            if before.contains(id) && !had.left_out.contains(id) {
+                out.beside.clone_from(&before);
+            }
         }
         for out in self.out.values_mut() {
             out.beside.retain(|id| linked.contains(id));
@@ -115,16 +120,26 @@ impl Kept {
         }
     }
 
-    /// Whose links the turn has judged as new ones, though the bill was paid, and finds too large (§5):
-    /// the name was taken off while the payment was left out, which said that its link doesn't stand,
-    /// and by the name that was given again it could only pay a bill of half as much or more.
-    fn too_large_by_name(&self, bill: BillId, (had, has): (&Payments, &Payments)) -> Links {
+    /// Whose links the turn has judged as new ones, though the bill was paid, and finds without a name
+    /// to rest on: the name was taken off while the payment was left out, which said that its link
+    /// doesn't stand. Either no name in force fits it now (§7), as an agent's is refused that a member
+    /// took off, or it is too large for the one that was given again, by which it could only pay a bill
+    /// of half as much or more (§5).
+    fn without_a_name(
+        &self,
+        bill: BillId,
+        is: &State,
+        (had, has): (&Payments, &Payments),
+    ) -> Links {
         let judged = had.of(bill).filter(|link| {
             let out = self.out.get(&link.transaction);
-            link.made_by == LinkMadeBy::Name
+            let is_too_large = link.amount_minor * 100 > self.costs.minor * MOST_PERCENT;
+            // While the item is paused no link is judged by its name (§7).
+            !is.is_paused
+                && link.made_by == LinkMadeBy::Name
                 && out.is_some_and(|out| out.lost_its_name)
                 && !has.left_out.contains(&link.transaction)
-                && link.amount_minor * 100 > self.costs.minor * MOST_PERCENT
+                && (is_too_large || had.is_nameless(link))
         });
         judged.map(|link| link.transaction).collect()
     }
@@ -382,13 +397,13 @@ impl Corrected {
                         stay.remove(&link.transaction);
                     }
                 }
-                // Nor did one whose link was judged as a new one and is too large for the bill.
-                let too_large = kept.too_large_by_name(bill, (had, has));
-                stay.retain(|id, _| !too_large.contains(id));
-                kept.off.retain(|id, _| !too_large.contains(id));
+                // Nor did one whose link was judged as a new one and has no name to rest on.
+                let fallen = kept.without_a_name(bill, is, (had, has));
+                stay.retain(|id, _| !fallen.contains(id));
+                kept.off.retain(|id, _| !fallen.contains(id));
                 let its: Vec<_> = had.of(bill).collect();
-                let is_opened = !too_large.is_empty()
-                    && !kept.is_closed_without(&too_large, shown, (&its, &paid));
+                let is_opened =
+                    !fallen.is_empty() && !kept.is_closed_without(&fallen, shown, (&its, &paid));
                 assert!(
                     !is_closed_by_a_word(shown) || is_closed(shown),
                     "a bill is open that a word closed"
@@ -417,7 +432,7 @@ impl Corrected {
                     || kept.was_closed && is_paid_but_for_now && !is_opened;
                 kept.is_shown(shown, (stood, kept.stands(&pays)));
             }
-            kept.leaves_out(one, (bill, now), (had, has));
+            kept.leaves_out(one, (bill, now, is.is_paused), (had, has));
             self.0.insert(now, kept);
         }
         self.adds(item, is);
@@ -498,9 +513,10 @@ impl Kept {
             return;
         }
         let now = is.bills.get(&bill.on);
-        let too_large = self.too_large_by_name(bill, (had, has));
+        let fallen = self.without_a_name(bill, is, (had, has));
         for link in follow.of(bill) {
-            let may_go = too_large.contains(&link.transaction) || self.may_let_go(link, now, has);
+            let may_go = fallen.contains(&link.transaction)
+                || had.left_out.contains(&link.transaction) && self.may_let_go(link, now, has);
             let stays = has.links.contains(link) || may_go;
             assert!(stays, "a bank's correction took or changed a link");
         }
@@ -508,7 +524,7 @@ impl Kept {
             return;
         };
         let links: Vec<_> = follow.of(bill).collect();
-        if !too_large.is_empty() && !self.is_closed_without(&too_large, now, (&links, &pays)) {
+        if !fallen.is_empty() && !self.is_closed_without(&fallen, now, (&links, &pays)) {
             // It is open, and what pays it since is linked to it as to any other.
             let is_as_planned = costs(now) == is.planned[&bill.on.first_of_month()];
             assert!(is_as_planned, "a bill that was opened costs what it did");
