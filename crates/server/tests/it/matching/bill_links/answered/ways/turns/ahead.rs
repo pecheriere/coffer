@@ -474,6 +474,57 @@ async fn a_payment_is_free_as_its_day_comes_if_what_came_meanwhile_was_all_of_th
     }
 }
 
+/// 500 and 300 paid the rent of 1,000. The bank makes the 300 100, and dates them on the 20th and back.
+/// On the 20th they were next to the 100 typed in on the 16th, and may be those: so they count for
+/// nothing still. Somebody says that 50 of them paid the storage. That counts though they may be a
+/// duplicate, but has coffer's link of them to the rent count no more than before. The rent isn't paid
+/// whole with the other 50, so by that word the link goes (§6): no other payment took its place.
+#[tokio::test]
+async fn a_word_on_a_possible_duplicate_has_it_pay_no_other_bill_again() {
+    let of_300 = 1;
+    let less = (bank::CORRECTS, of_300, 3, false);
+    for (is_weekly, by_agent) in [(false, true), (false, false), (true, true), (true, false)] {
+        let turns = [
+            (less, json!(["open", 1_000, 700, 300])),
+            (less, json!(["open", 1_000, 600, 400])),
+            (
+                (bank::DATES_LATER, of_300, 0, false),
+                json!(["open", 1_000, 500, 500]),
+            ),
+            (
+                (bank::DATES_BACK, of_300, 0, false),
+                json!(["open", 1_000, 500, 500]),
+            ),
+            (
+                (PAYS_A_PART, of_300, 0, by_agent),
+                json!(["open", 1_000, 500, 500]),
+            ),
+        ];
+        let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
+/// The same of both: the bank makes each 100, dates both on the 20th, and back in either order. Then an
+/// agent says that 50 of each paid the storage.
+#[tokio::test]
+async fn a_word_on_each_of_two_possible_duplicates_has_neither_pay_again() {
+    for [first, last] in [[0, 1], [1, 0]] {
+        let less = |payment| (bank::CORRECTS, payment, 3, false);
+        let mut turns = vec![less(0); 4];
+        turns.extend([less(1); 2]);
+        turns.extend([0, 1].map(|payment| (bank::DATES_LATER, payment, 0, false)));
+        turns.extend([first, last].map(|payment| (bank::DATES_BACK, payment, 0, false)));
+        turns.extend([first, last].map(|payment| (PAYS_A_PART, payment, 0, true)));
+        for is_weekly in [false, true] {
+            Box::pin(play(is_weekly, false, &turns)).await;
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(config(seeds_of!("ahead/monthly")))]
 

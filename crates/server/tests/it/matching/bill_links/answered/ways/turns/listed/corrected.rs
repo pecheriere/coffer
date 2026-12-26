@@ -102,24 +102,25 @@ impl Kept {
                 }
             }
         }
-        let is_out = |id: &TransactionId| linked.contains(id) && has.left_out.contains(id);
+        let (were_out, are_out) = (had.left_out_of(bill), has.left_out_of(now));
         self.out
-            .retain(|id, _| is_out(id) || waits && linked.contains(id));
+            .retain(|id, _| are_out.contains(id) || waits && linked.contains(id));
         let beside: BTreeMap<_, _> = before.iter().map(|id| (*id, true)).collect();
-        for id in linked.iter().filter(|id| is_out(id)) {
+        for id in &are_out {
             let out = self.out.entry(*id).or_insert_with(|| Out {
                 beside: beside.clone(),
                 lost_its_name: false,
             });
             // It had come back while the item was paused, and is left out anew.
-            if before.contains(id) && !had.left_out.contains(id) {
+            if before.contains(id) && !were_out.contains(id) {
                 out.beside.clone_from(&beside);
             }
         }
+        let paying = has.paying(now);
         for out in self.out.values_mut() {
             out.beside.retain(|id, _| linked.contains(id));
             for (id, paid_all_along) in &mut out.beside {
-                *paid_all_along &= has.pays_now(*id);
+                *paid_all_along &= paying.contains(id);
             }
         }
         if one.kind == TAKES_THE_NAME_OFF {
@@ -150,7 +151,7 @@ impl Kept {
             !is.is_paused
                 && link.made_by == LinkMadeBy::Name
                 && out.is_some_and(|out| out.lost_its_name)
-                && !has.left_out.contains(&link.transaction)
+                && !has.is_left_out(link)
                 && (is_too_large || had.is_nameless(link))
         });
         judged.map(|link| link.transaction).collect()
@@ -185,10 +186,9 @@ impl Kept {
         (had, has): (&Payments, &Payments),
     ) {
         let fallen = self.without_a_name(bill, is, (had, has));
-        let back = had.of(bill).filter(|link| {
-            let id = link.transaction;
-            is_coffers(link) && had.left_out.contains(&id) && has.pays_now(id)
-        });
+        let back = had
+            .of(bill)
+            .filter(|link| is_coffers(link) && had.is_left_out(link) && has.pays_now(link));
         for link in back {
             let id = link.transaction;
             let mut stays = has.of(now).map(|one| one.transaction);
@@ -221,7 +221,7 @@ impl Kept {
         let Some(Out { beside, .. }) = self.out.get(&id) else {
             return false;
         };
-        if !is_coffers(link) || !has.pays_now(id) {
+        if !is_coffers(link) || !has.pays_now(link) {
             return false;
         }
         let costs = if self.was_closed {
@@ -243,7 +243,8 @@ impl Kept {
             bill.shown["approximate"] == true || bill.shown["answer"]["said"] == "paid_in_full"
         });
         let paid = has.paid_of(link.bill);
-        let counted = |id: &TransactionId| *id != link.transaction && has.pays_now(*id);
+        let paying = has.paying(link.bill);
+        let counted = |other: &TransactionId| *other != id && paying.contains(other);
         let come_to = |is_one: &dyn Fn(&TransactionId) -> bool| -> i64 {
             let paid = paid.iter().filter(|(id, _)| counted(id) && is_one(id));
             paid.map(|(_, minor)| minor).sum()
@@ -515,9 +516,7 @@ impl Corrected {
                 // payments came to before another plan keeps its amount, and is closed by them as they
                 // count again, though it was never shown so.
                 let is_kept_for_now = only_plans(one)
-                    && has
-                        .of(now)
-                        .any(|link| has.left_out.contains(&link.transaction))
+                    && has.of(now).any(|link| has.is_left_out(link))
                     && (stood, held) == (Paid::Whole, Paid::Whole)
                     && !is_closed_by_a_word(shown);
                 kept.was_closed = Kept::is_closed_by_payments(shown)
@@ -608,8 +607,7 @@ impl Kept {
         let fallen = self.without_a_name(bill, is, (had, has));
         for link in follow.of(bill) {
             let may_go = fallen.contains(&link.transaction)
-                || had.left_out.contains(&link.transaction)
-                    && self.may_let_go(link, is, (had, has));
+                || had.is_left_out(link) && self.may_let_go(link, is, (had, has));
             // One whose bill has no day any more is free to pay another bill that the turn opened (§7).
             let mut links = has.links.iter();
             let pays_another = !is.days.contains(&bill.on)
