@@ -162,7 +162,7 @@ impl Kept {
     fn is_closed_without(
         &self,
         gone: &Links,
-        bill: &Bill,
+        (on, bill, is): (Date, &Bill, &State),
         (links, pays): (&[&BillPaymentRecord], &BTreeMap<TransactionId, i64>),
     ) -> bool {
         let mut rest = pays.clone();
@@ -175,6 +175,7 @@ impl Kept {
         self.stands(&rest) != Paid::Not
             || is_all && rest.values().sum::<i64>() > 0
             || is_closed_by_a_word(bill)
+            || is_paid_outside(on, bill, is)
     }
 
     /// Any turn after which a payment counts again: coffer's link of it stays, unless `may_let_go` says
@@ -354,6 +355,16 @@ fn is_closed_by_a_word(bill: &Bill) -> bool {
     said == "skipped" || said == "paid_another_way"
 }
 
+/// Whether `bill`, that of `on`, is paid as somebody said that its item is from then on where coffer
+/// can't see: once its day is over, unless they said that it is still owed (§7).
+fn is_paid_outside(on: Date, bill: &Bill, is: &State) -> bool {
+    let outside = &is.said["paid_outside"];
+    !outside.is_null()
+        && day(&outside["from"]) <= on
+        && bill.shown["state"] != "to_come"
+        && bill.shown["answer"]["said"] != "still_owed"
+}
+
 /// Whether somebody's word on `bill`, that of `on`, or on its item may close it, whatever pays it.
 fn is_closed_by_word(on: Date, bill: &Bill, is: &State) -> bool {
     // Said from a later day on, it is no word on this bill.
@@ -486,8 +497,8 @@ impl Corrected {
                 stay.retain(|id, _| !fallen.contains(id));
                 kept.off.retain(|id, _| !fallen.contains(id));
                 let its: Vec<_> = had.of(bill).collect();
-                let is_opened =
-                    !fallen.is_empty() && !kept.is_closed_without(&fallen, shown, (&its, &paid));
+                let is_opened = !fallen.is_empty()
+                    && !kept.is_closed_without(&fallen, (on, shown, is), (&its, &paid));
                 assert!(
                     !is_closed_by_a_word(shown) || is_closed(shown),
                     "a bill is open that a word closed"
@@ -630,7 +641,8 @@ impl Kept {
             return;
         };
         let links: Vec<_> = follow.of(bill).collect();
-        if !fallen.is_empty() && !self.is_closed_without(&fallen, now, (&links, &pays)) {
+        let shown = (bill.on, now, is);
+        if !fallen.is_empty() && !self.is_closed_without(&fallen, shown, (&links, &pays)) {
             // It is open, and what pays it since is linked to it as to any other.
             let is_as_planned = costs(now) == is.planned[&bill.on.first_of_month()];
             assert!(is_as_planned, "a bill that was opened costs what it did");

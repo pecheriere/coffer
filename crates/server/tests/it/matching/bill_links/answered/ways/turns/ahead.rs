@@ -586,6 +586,33 @@ async fn a_bill_closed_for_less_keeps_its_amount_while_what_closed_it_is_left_ou
     }
 }
 
+/// 500 and 300 paid 800 of the rent of 1,000, and an agent says that it is paid where coffer can't see,
+/// from its first bill on: that is paid. The bank dates the 500 later, or their account is left out. The
+/// agent takes the name off, and Alice plans a cent. Once the 500 count again their link has nothing to
+/// rest on and goes. The agent's word closes the bill still, so it keeps the 1,000 it cost.
+#[tokio::test]
+async fn a_bill_paid_outside_stays_paid_as_a_payment_without_a_name_goes() {
+    let (from_its_day, plans_a_cent) = (2, 23);
+    let is_paid = |paid: i64| json!(["paid", 1_000, paid, 0]);
+    for (goes, comes, is_left) in [
+        (bank::DATES_LATER, bank::DATES_BACK, 300),
+        (LEAVES_THE_ACCOUNT_OUT, COUNTS_THE_ACCOUNT, 0),
+    ] {
+        let turns = [
+            ((PAID_OUTSIDE, 0, from_its_day, true), is_paid(800)),
+            ((goes, 0, 0, false), is_paid(is_left)),
+            ((TAKES_THE_NAME_OFF, 0, 0, true), is_paid(0)),
+            ((plans_a_cent, 0, 0, false), is_paid(0)),
+            ((comes, 0, 0, false), is_paid(0)),
+        ];
+        let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(false, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(config(seeds_of!("ahead/monthly")))]
 
