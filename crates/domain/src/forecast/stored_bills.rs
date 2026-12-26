@@ -159,11 +159,13 @@ fn read(
     if !goals::are_whole(&input.items, of_goals, payments) {
         return Err(ForecastError::IncompleteInput);
     }
-    let mut of_goals = goals::within(of_goals, payments);
+    let all = goals::with_not_shown(payments, &stored.payments, &beside.not_shown);
+    let taken_of_all = goals::within(of_goals, &all);
     let goals = OfGoals {
-        payments,
-        taken: &of_goals,
+        payments: &all,
+        taken: &taken_of_all,
     };
+    let mut of_goals = goals::within(of_goals, payments);
     let refunds = Refunds::read(&bills, &stored.links, input, &goals);
     of_goals.extend(refunds.kept_off_goals);
     let mut taken = taken(&bills, input);

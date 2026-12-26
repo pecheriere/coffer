@@ -2,25 +2,25 @@
 //! everywhere, and what they took is kept until a balance shows it gone, so that what is free is the
 //! same before and after that balance.
 
-use jiff::ToSpan;
 use jiff::civil::{Date, date};
-use proptest::prelude::Strategy;
-use proptest::{collection, prop_assert_eq, proptest, sample};
 
-use super::super::super::{budget, cash, eur, goal};
+use super::super::super::{cash, eur, goal};
+use super::super::in_part::cover;
 use super::super::{AS_OF, Answers, id, line, monthly, one_off, usd};
-use super::{NOV_1, NOV_9, NOV_10, NOV_12, NOV_20, Stored, groceries, need};
+use super::{NOV_1, NOV_9, NOV_10, NOV_12, NOV_20, Stored, groceries, need, refunds};
 use crate::accounts::LiquidityClass;
 use crate::bills::{
-    BillPayment, BillRefusal, BillState, DueDate, PaymentPart, PaymentWords, Weight,
+    BillId, BillLent, BillPayment, BillState, DueDate, LinkBasis, PaymentPart, PaymentWords,
 };
 use crate::forecast::{
     AccountInput, BalanceInput, Caution, ForecastError, GoalPayment, ItemInput, KeptForBills,
     LineSource, NewerSpending, SpentTransaction,
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
-use crate::money::Money;
-use crate::plan::{CalendarMonth, PlanTier};
+use crate::money::{Currency, Money};
+use crate::plan::{CalendarMonth, MonthSpan, PlanTier};
+
+mod drawn;
 
 const NOV_11: Date = date(2026, 11, 11);
 const NOV_14: Date = date(2026, 11, 14);
@@ -61,46 +61,20 @@ fn with(accounts: Vec<AccountInput>, bills: &[&ItemInput]) -> Stored {
 fn pay(stored: &mut Stored, from: usize, on: Date, parts: &[Part]) -> TransactionId {
     let account = stored.forecast.accounts[from].clone();
     let is_card = account.liquidity == LiquidityClass::ShortTermLiability;
-    let is_counted = if account.closed {
-        is_card
-    } else {
-        account.balance.is_some()
-    };
+    let is_open = !account.closed && account.balance.is_some();
+    let is_counted = account.include_in_forecast && (is_open || account.closed && is_card);
     let is_shown = account.balance.is_some_and(|balance| on <= balance.on);
-    let money = |minor_units| Money {
-        minor_units,
-        currency: account.currency,
-    };
     let transaction = TransactionId::new();
-    for &(category, goal, minor) in parts.iter().filter(|_| is_shown && is_counted) {
-        let Some(goal) = goal else {
-            stored.forecast.spent_transactions.push(SpentTransaction {
-                transaction,
-                category,
-                currency: account.currency,
-                posted_on: on,
-                spent_minor: minor,
-                possible_duplicate: false,
-            });
-            continue;
-        };
-        stored.beside.goal_payments.push(GoalPayment {
-            goal,
-            transaction,
-            category,
-            posted_on: on,
-            spent: money(minor),
-        });
-        for item in &mut stored.forecast.items {
-            if item.source == (LineSource::PlannedItem { id: goal }) {
-                item.goal_spent_minor += minor;
-            }
-        }
+    for &part in parts.iter().filter(|_| is_shown && is_counted) {
+        spend(stored, transaction, account.currency, on, part);
     }
     if is_counted && !is_shown {
         stored.beside.not_shown.insert(transaction);
     }
-    let all = money(parts.iter().map(|(_, _, minor)| minor).sum());
+    let all = Money {
+        minor_units: parts.iter().map(|(_, _, minor)| minor).sum(),
+        currency: account.currency,
+    };
     let parts = parts
         .iter()
         .map(|&(category, goal, amount_minor)| PaymentPart {
@@ -112,6 +86,42 @@ fn pay(stored: &mut Stored, from: usize, on: Date, parts: &[Part]) -> Transactio
     let payment = BillPayment::new(transaction, on, all, words, parts.collect(), false);
     stored.bills.payments.push(payment.unwrap());
     transaction
+}
+
+/// Has its goal or its category's budgets have spent `part`, or got it back if it is below 0.
+fn spend(
+    stored: &mut Stored,
+    transaction: TransactionId,
+    currency: Currency,
+    posted_on: Date,
+    (category, goal, minor_units): Part,
+) {
+    let Some(goal) = goal else {
+        stored.forecast.spent_transactions.push(SpentTransaction {
+            transaction,
+            category,
+            currency,
+            posted_on,
+            spent_minor: minor_units,
+            possible_duplicate: false,
+        });
+        return;
+    };
+    stored.beside.goal_payments.push(GoalPayment {
+        goal,
+        transaction,
+        category,
+        posted_on,
+        spent: Money {
+            minor_units,
+            currency,
+        },
+    });
+    for item in &mut stored.forecast.items {
+        if item.source == (LineSource::PlannedItem { id: goal }) {
+            item.goal_spent_minor += minor_units;
+        }
+    }
 }
 
 /// Pays `minor` of `bill` from the account in place `from`, and nothing else.
@@ -437,142 +447,193 @@ fn money_kept_for_an_item_that_is_not_given_is_refused() {
     }
 }
 
-/// What is planned for groceries, and what the goal has aside: more than anything drawn.
-const PLENTY: i64 = 100_000;
-/// What each account had before anything was paid.
-const STARTED: i64 = 1_000_000;
-
-#[derive(Debug, Clone)]
-struct Paid {
-    account: usize,
-    /// Days after 26 October, the last the day asked on.
-    day: i64,
-    minor: i64,
-    is_goals: bool,
-    /// Which bill it is linked to, and for how much of it in percent.
-    links: Vec<(usize, i64)>,
-}
-
-#[derive(Debug, Clone)]
-struct Drawn {
-    /// The day of each account's balance, as those of payments.
-    balances: Vec<i64>,
-    costs: Vec<i64>,
-    payments: Vec<Paid>,
-}
-
-fn drawn() -> impl Strategy<Value = Drawn> {
-    let percent = sample::select(vec![20, 50, 70, 100, 100]);
-    let links = collection::vec((0_usize..3, percent), 0..3);
-    let paid = (
-        0_usize..2,
-        0_i64..21,
-        1_i64..400,
-        proptest::bool::ANY,
-        links,
-    );
-    let paid = paid.prop_map(|(account, day, minor, is_goals, links)| Paid {
-        account,
-        day,
-        minor,
-        is_goals,
-        links,
-    });
-    let all = (
-        collection::vec(0_i64..21, 2),
-        collection::vec(1_i64..500, 3),
-        collection::vec(paid, 0..7),
-    );
-    all.prop_map(|(balances, costs, payments)| Drawn {
-        balances,
-        costs,
-        payments,
-    })
-}
-
-/// A drawn household, with what is free and kept worked out by hand.
-struct Known {
-    stored: Stored,
-    /// Were every balance of today.
-    free: i64,
-    /// Of each bill.
-    kept: [i64; 3],
-}
-
-impl Known {
-    fn of(drawn: &Drawn) -> Self {
-        let day = |after: i64| date(2026, 10, 26).checked_add(after.days()).unwrap();
-        let shown = |at: usize| {
-            let paid = drawn.payments.iter();
-            let paid = paid.filter(|one| one.account == at && one.day <= drawn.balances[at]);
-            STARTED - paid.map(|one| one.minor).sum::<i64>()
+/// 500 paid 300 of water and, on a day that power isn't due any more, 200 of power, which costs 200
+/// on another. All 500 have left: 2,300 are free of 3,000, as of the 2,500 that are there.
+#[test]
+fn a_payment_of_two_bills_of_which_one_is_gone_is_kept_whole() {
+    let water = one_off("Water", usd(300), NOV_10, CategoryId::new());
+    let power = one_off("Power", usd(200), NOV_12, CategoryId::new());
+    for (balance, on, still_kept) in [(3_000, NOV_10, true), (2_500, NOV_14, false)] {
+        let mut stored = with(vec![account(usd(balance), on)], &[&water, &power]);
+        let parts = [(water.category.unwrap(), None, 500)];
+        let paid = pay(&mut stored, 0, NOV_11, &parts);
+        stored.link(paid, &water, NOV_10, 300);
+        stored.link(paid, &power, NOV_11, 200);
+        let answers = stored.answers();
+        assert_eq!(free(&answers), 2_300, "{on}");
+        let expected: &[_] = if still_kept {
+            &[("Power", 200), ("Water", 300)]
+        } else {
+            &[]
         };
-        let accounts = (0..2).map(|at| account(usd(shown(at)), day(drawn.balances[at])));
-        let bills = ["Bill 0", "Bill 1", "Bill 2"].iter().zip(&drawn.costs);
-        let bills = bills.map(|(name, &cost)| one_off(name, usd(cost), NOV_10, CategoryId::new()));
-        let bills: Vec<ItemInput> = bills.collect();
-        let mut stored = with(accounts.collect(), &bills.iter().collect::<Vec<_>>());
-        let food = CategoryId::new();
-        let groceries = budget(monthly("Food", usd(PLENTY), date(2026, 1, 1), food));
-        let roof = goal("Roof", usd(PLENTY), date(2026, 1, 1), NOV_1, 0);
-        stored.plan(&[&groceries, &roof]);
+        assert_eq!(kept(&answers), expected, "{on}");
+    }
+}
 
-        // All that was planned is needed, but for what was paid or bought of it.
-        let mut left = [drawn.costs[0], drawn.costs[1], drawn.costs[2]];
-        let mut kept = [0; 3];
-        let (mut spent, mut bought) = (0, 0);
-        for one in &drawn.payments {
-            let on = day(one.day);
-            // Last month's groceries lower nothing of this month's, so those are the roof's.
-            let is_roofs = one.is_goals || on < NOV_1;
-            let part = (food, is_roofs.then(|| id(&roof)), one.minor);
-            let paid = pay(&mut stored, one.account, on, &[part]);
-            let mut rest = one.minor;
-            let mut linked = Vec::new();
-            for &(bill, percent) in &one.links {
-                let minor = (one.minor * percent / 100).min(rest);
-                if minor == 0 || linked.contains(&bill) {
-                    continue;
-                }
-                stored.link(paid, &bills[bill], NOV_10, minor);
-                linked.push(bill);
-                rest -= minor;
-                left[bill] -= minor;
-                if one.day > drawn.balances[one.account] {
-                    kept[bill] += minor;
-                }
-            }
-            spent += one.minor;
-            bought += rest;
-            // Nothing is in question.
-            let refused = bills.iter().map(|bill| BillRefusal {
-                transaction: paid,
-                item: id(bill),
-                by: Weight::Member,
+/// Rent is paused from November on, and November's 1,000 had been paid.
+#[test]
+fn what_paid_a_bill_of_an_item_that_is_paused_since_is_kept() {
+    let november = CalendarMonth::of(NOV_1).unwrap();
+    let rent = ItemInput {
+        in_force: MonthSpan {
+            from: None,
+            until: Some(november),
+        },
+        ..monthly("Rent", usd(1_000), date(2026, 1, 10), CategoryId::new())
+    };
+    let paused = MonthSpan {
+        from: Some(november),
+        until: None,
+    };
+    for (balance, on) in [(3_000, NOV_10), (2_000, NOV_12)] {
+        let mut stored = Stored::on(AS_OF);
+        stored.forecast.accounts = vec![account(usd(balance), on)];
+        stored.bill(&[&rent], NOV_1);
+        stored.beside.paused.insert(id(&rent), vec![paused]);
+        let parts = [(rent.category.unwrap(), None, 1_000)];
+        let paid = pay(&mut stored, 0, NOV_12, &parts);
+        stored.link(paid, &rent, NOV_10, 1_000);
+        assert_eq!(free(&stored.answers()), 2_000, "{on}");
+    }
+}
+
+/// The cleaner costs 80, of which 30 went to groceries. Whatever is paid of it, groceries keep them.
+#[test]
+fn a_bill_that_lent_keeps_what_paid_it_beside_what_it_lent() {
+    let cleaner = ItemInput {
+        tier: Some(PlanTier::Flexible),
+        ..one_off("Cleaner", usd(80), NOV_10, CategoryId::new())
+    };
+    let food = groceries(CategoryId::new());
+    for (paid, expected) in [(80, 2_390), (40, 2_420)] {
+        for (balance, on) in [(3_000, NOV_10), (3_000 - paid, NOV_12)] {
+            let mut stored = with(vec![account(usd(balance), on)], &[&cleaner]);
+            stored.plan(&[&food]);
+            let cover = cover(&stored.forecast, &cleaner, &food, usd(30));
+            stored.forecast.covers = vec![cover];
+            stored.bills.lent.push(BillLent {
+                cover: cover.id,
+                bill: BillId {
+                    item: id(&cleaner),
+                    on: NOV_10,
+                },
+                amount: usd(30),
             });
-            stored.bills.refusals.extend(refused);
-        }
-        let owed: i64 = left.iter().map(|left| (*left).max(0)).sum();
-        let planned = 2 * PLENTY - bought;
-        Self {
-            stored,
-            free: 2 * STARTED - spent - owed - planned,
-            kept,
+            pay_bill(&mut stored, 0, NOV_12, &cleaner, paid);
+            assert_eq!(free(&stored.answers()), expected, "{paid} {on}");
         }
     }
 }
 
-proptest! {
-    /// Whatever day each balance is of, the same is free as if all were of today.
-    #[test]
-    fn a_late_balance_frees_nothing(drawn in drawn()) {
-        let known = Known::of(&drawn);
-        let answers = known.stored.answers();
-        prop_assert_eq!(free(&answers), known.free);
-        let first = answers.projection.currencies[0].days[0].projected;
-        prop_assert_eq!(first, usd(known.free));
-        let names = ["Bill 0", "Bill 1", "Bill 2"].into_iter().zip(known.kept);
-        let expected: Vec<_> = names.filter(|(_, minor)| *minor > 0).collect();
-        prop_assert_eq!(kept(&answers), expected);
+/// Beside 700 that a person linked to a rent of 1,000, coffer's own 700 count for 300. The other 400
+/// are groceries, which a budget of 500 asks for until a balance shows them.
+#[test]
+fn what_coffer_linked_past_a_bill_is_not_kept() {
+    let home = CategoryId::new();
+    let rent = one_off("Rent", usd(1_000), NOV_10, home);
+    for (balance, on, still_kept) in [(3_000, NOV_10, 1_000), (1_600, NOV_12, 0)] {
+        let mut stored = with(vec![account(usd(balance), on)], &[&rent]);
+        stored.plan(&[&groceries(home)]);
+        pay_bill(&mut stored, 0, NOV_11, &rent, 700);
+        pay_bill(&mut stored, 0, NOV_12, &rent, 700);
+        stored.bills.links[1].basis = LinkBasis::Exact;
+        let answers = stored.answers();
+        assert_eq!(free(&answers), 1_500, "{on}");
+        let kept: i64 = kept(&answers).iter().map(|(_, minor)| minor).sum();
+        assert_eq!(kept, still_kept, "{on}");
+    }
+}
+
+/// The card owes 200, and its own bill of 200 is planned. Water of 100 is bought with it: that is 100
+/// more, once. On a card that doesn't count the purchase is in nothing but the card's bill.
+#[test]
+fn a_purchase_on_a_card_whose_bill_is_planned_is_kept_once() {
+    let water = one_off("Water", usd(100), NOV_10, CategoryId::new());
+    let bill = one_off("Card", usd(200), NOV_20, CategoryId::new());
+    for (owed, on, counts, expected) in [
+        (-200, NOV_10, true, 2_500),
+        (-300, NOV_12, true, 2_500),
+        (-200, NOV_10, false, 2_800),
+    ] {
+        let card = AccountInput {
+            include_in_forecast: counts,
+            ..card(Some((owed, on)))
+        };
+        let accounts = vec![account(usd(3_000), NOV_14), card];
+        let mut stored = with(accounts, &[&water, &bill]);
+        pay_bill(&mut stored, 1, NOV_12, &water, 100);
+        assert_eq!(free(&stored.answers()), expected, "{on} {counts}");
+    }
+}
+
+/// Checking paid a repair of 100 with money of the roof, and 100 came back to savings. Only savings'
+/// balance shows its side: the roof still gets nothing back, as its 200 less 50 spent before are aside.
+#[test]
+fn a_goal_gets_no_refund_of_a_bill_whose_payment_is_not_shown() {
+    let category = CategoryId::new();
+    let repair = one_off("Repair", usd(100), NOV_10, category);
+    let roof = goal("Roof", usd(200), date(2026, 1, 1), NOV_1, 0);
+    let of_roof = |minor| (category, Some(id(&roof)), minor);
+    for (balance, on) in [(1_000, NOV_10), (900, NOV_14)] {
+        let accounts = vec![account(usd(balance), on), account(usd(600), NOV_14)];
+        let mut stored = with(accounts, &[&repair]);
+        stored.plan(&[&roof]);
+        pay(&mut stored, 1, NOV_9, &[of_roof(50)]);
+        let paid = pay(&mut stored, 0, NOV_11, &[of_roof(100)]);
+        stored.link(paid, &repair, NOV_10, 100);
+        let back = TransactionId::new();
+        spend(&mut stored, back, usd(0).currency, NOV_12, of_roof(-100));
+        let answers = stored.answers();
+        assert_eq!(answers.buckets.goals[0].set_aside, usd(150), "{on}");
+        assert_eq!(free(&answers), 1_350, "{on}");
+        assert_eq!(refunds(&answers), [(back, usd(100))], "{on}");
+    }
+}
+
+/// A hamper of 100 was paid with 60 of the roof's and 40 of groceries, and all of it came back to no
+/// goal. Groceries of 500, 200 of them bought, have 300 left whether or not a balance shows the payment.
+#[test]
+fn a_budget_gets_no_refund_of_what_a_goal_paid_unseen() {
+    let food = CategoryId::new();
+    let hamper = one_off("Hamper", usd(100), NOV_10, food);
+    let roof = goal("Roof", usd(200), date(2026, 1, 1), NOV_1, 0);
+    for (balance, on) in [(1_000, NOV_10), (900, NOV_14)] {
+        let accounts = vec![account(usd(balance), on), account(usd(600), NOV_14)];
+        let mut stored = with(accounts, &[&hamper]);
+        stored.plan(&[&roof, &groceries(food)]);
+        pay(&mut stored, 1, NOV_9, &[(food, None, 200)]);
+        let parts = [(food, Some(id(&roof)), 60), (food, None, 40)];
+        let paid = pay(&mut stored, 0, NOV_11, &parts);
+        stored.link(paid, &hamper, NOV_10, 100);
+        let back = TransactionId::new();
+        let refund = (food, None, -100);
+        spend(&mut stored, back, usd(0).currency, NOV_12, refund);
+        let answers = stored.answers();
+        assert_eq!(answers.bucket("Groceries").left, usd(300), "{on}");
+        assert_eq!(free(&answers), 1_000, "{on}");
+    }
+}
+
+/// Rent is expected from an account that doesn't count, and checking paid it. Nothing of it is needed
+/// any more, so nobody is told that it may come from elsewhere.
+#[test]
+fn a_paid_bill_is_not_said_to_be_needed_from_an_account_that_does_not_count() {
+    let side = AccountInput {
+        include_in_forecast: false,
+        ..account(usd(700), NOV_14)
+    };
+    let rent = ItemInput {
+        account_hint: Some(side.id),
+        ..one_off("Rent", usd(1_000), NOV_10, CategoryId::new())
+    };
+    for paid in [1_000, 600] {
+        let accounts = vec![account(usd(3_000), NOV_10), side.clone()];
+        let mut stored = with(accounts, &[&rent]);
+        pay_bill(&mut stored, 0, NOV_12, &rent, paid);
+        let answers = stored.answers();
+        let mut cautions = answers.forecast.cautions.iter();
+        let is_said = cautions.any(|one| matches!(one, Caution::ItemHintNotCounted { .. }));
+        assert_eq!(is_said, paid < 1_000, "{paid}");
+        assert_eq!(free(&answers), 2_000, "{paid}");
     }
 }

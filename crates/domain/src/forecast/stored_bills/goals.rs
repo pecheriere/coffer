@@ -4,11 +4,11 @@
 //! goal keeps its 100: were they said to be spent, nothing would hold them and free money would be
 //! 100 too high.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 
-use crate::bills::TakenOfGoal;
+use crate::bills::{BillPayment, TakenOfGoal};
 use crate::forecast::types::{ItemInput, LineSource};
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::money::Money;
@@ -71,6 +71,41 @@ pub(super) fn within(taken: &[TakenOfGoal], payments: &[GoalPayment]) -> Vec<Tak
         (within.amount.minor_units != 0).then_some(within)
     });
     taken.collect()
+}
+
+/// `payments`, with what `stored` ones that are `not_shown` have filed to goals. A goal hasn't spent
+/// those yet, but what comes back of one is of that one, on whichever account it arrives.
+pub(super) fn with_not_shown(
+    payments: &[GoalPayment],
+    stored: &[BillPayment],
+    not_shown: &BTreeSet<TransactionId>,
+) -> Vec<GoalPayment> {
+    let mut filed: BTreeMap<GoalPart, GoalPayment> = BTreeMap::new();
+    let stored = stored.iter();
+    for payment in stored.filter(|one| not_shown.contains(&one.transaction())) {
+        for part in payment.parts() {
+            let (Some(goal), Some(category)) = (part.goal, part.category) else {
+                continue;
+            };
+            let nothing = GoalPayment {
+                goal,
+                transaction: payment.transaction(),
+                category,
+                posted_on: payment.posted_on(),
+                spent: Money {
+                    minor_units: 0,
+                    ..payment.amount()
+                },
+            };
+            let spent = &mut filed.entry(nothing.part()).or_insert(nothing).spent;
+            spent.minor_units = spent.minor_units.saturating_add(part.amount_minor);
+        }
+    }
+    payments
+        .iter()
+        .copied()
+        .chain(filed.into_values())
+        .collect()
 }
 
 /// Takes `taken` off what the goals of `items` spent, which `payments` add up to.
