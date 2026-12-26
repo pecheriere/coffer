@@ -34,19 +34,35 @@ fn an_open_bill_paid_in_part_costs_what_the_what_if_plans() {
 }
 
 #[test]
-fn a_bill_that_somebody_spoke_of_keeps_what_it_cost_in_a_what_if() {
-    for (said, left) in [
-        (BillSaid::PaidInFull, 0),
-        (BillSaid::PaidAnotherWay, 0),
-        (BillSaid::Skipped, 0),
-        (BillSaid::StillOwed, 700),
+fn a_bill_that_somebodys_word_closed_keeps_what_it_cost_in_a_what_if() {
+    for said in [
+        BillSaid::PaidInFull,
+        BillSaid::PaidAnotherWay,
+        BillSaid::Skipped,
     ] {
         let (mut stored, rent) = paid_in_part(CategoryId::new());
         stored.say(&rent, NOV_20, said);
         stored.forecast.items[0].amount = usd(1_200);
         let bill = stored.get(&rent, NOV_20);
-        assert_eq!((bill.amount, bill.left_minor), (usd(1_000), left));
+        assert_eq!((bill.amount, bill.left_minor), (usd(1_000), 0));
     }
+}
+
+/// "Still owed" closes nothing, and neither does "that was all of it" of a bill that nothing was
+/// paid of. Such a bill is open, so it costs what the what-if plans.
+#[test]
+fn a_bill_said_still_owed_costs_what_the_what_if_plans() {
+    let (mut stored, rent) = paid_in_part(CategoryId::new());
+    stored.say(&rent, NOV_20, BillSaid::StillOwed);
+    stored.forecast.items[0].amount = usd(1_200);
+    let bill = stored.get(&rent, NOV_20);
+    assert_eq!((bill.amount, bill.left_minor), (usd(1_200), 900));
+    assert_eq!(stored.answers().figures("Rent"), [1_200, 300, 900, 0]);
+
+    stored.bills.links.clear();
+    stored.bills.answers[0].said = BillSaid::PaidInFull;
+    let bill = stored.get(&rent, NOV_20);
+    assert_eq!((bill.amount, bill.left_minor), (usd(1_200), 1_200));
 }
 
 /// A gym of 100 is due on the 28th. What if it were due every two weeks from the 1st? The 1st and

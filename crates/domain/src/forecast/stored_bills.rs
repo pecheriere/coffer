@@ -5,11 +5,11 @@
 //!
 //! - **The day** is the forecast's: payments posted by it and dates due by it, with the links and
 //!   answers of today.
-//! - **A bill that is closed, or that somebody spoke of, costs what is stored**, in the currency and
+//! - **A bill that payments or somebody's word closed costs what is stored**, in the currency and
 //!   category it was paid in, so a what-if that changes an item changes nothing that was done. An
-//!   open one costs what the forecast's plan says, also when a part of it is paid: of 1,000 with 300
-//!   paid, a what-if of 1,200 leaves 900. If it moves the item's days, each bill moves with all that
-//!   is its own, the first of a month to the first (§7).
+//!   open one costs what the forecast's plan says, also when a part of it is paid or somebody said
+//!   that it is still owed: of 1,000 with 300 paid, a what-if of 1,200 leaves 900. If it moves the
+//!   item's days, each bill moves with all that is its own, the first of a month to the first (§7).
 //! - **A date of the plan that isn't stored** is a bill from today on, or in a month that has stored
 //!   ones, which a what-if gave more. Any other before today is none: the stored dates leave out the
 //!   months an item was paused.
@@ -68,11 +68,13 @@ pub fn stored_bills(
     }
 
     let last = input.as_of.max(stored.day);
+    let mut kept = closed_bills(&stored);
+    kept.extend(paid_before);
     let mut read = Read {
         as_of: input.as_of,
         today: stored.day,
         through: last.saturating_add(Span::new().days(SAME_AMOUNT_DAYS)),
-        kept: kept(&stored, paid_before),
+        kept,
         moved: BTreeMap::new(),
         taken_days: BTreeSet::new(),
     };
@@ -102,15 +104,6 @@ pub fn stored_bills(
     taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
     let taken = TakenFromBudgets::of_payments(taken);
     Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
-}
-
-/// The bills whose amount stands, whatever is planned: closed ones, those that somebody spoke of and
-/// those of `paid_before`.
-fn kept(stored: &BillsInput, paid_before: &BTreeSet<BillId>) -> BTreeSet<BillId> {
-    let mut kept = closed_bills(stored);
-    kept.extend(stored.answers.iter().map(|answer| answer.bill));
-    kept.extend(paid_before);
-    kept
 }
 
 /// How the dates of every item are read.

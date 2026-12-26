@@ -523,8 +523,8 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   `reduced_by`, and what covers took of its dates in `covered`. In a window that ends on 31 January it has none of the three.
 - **Projection.** An open bill past its date is due on the first day, as now. One no longer held is on no day.
 - **A what-if** uses the stored links and answers. An item that exists only in the what-if has none, and owes from
-  today. One that changes an item answers as if the change had been made: a bill that is paid, or that somebody spoke of,
-  costs what it did, and an open one what the what-if plans, less what was paid. Of 1,000 with 300 paid, 1,200 leaves 900. Days that
+  today. One that changes an item answers as if the change had been made: a bill that payments or somebody's word closed
+  costs what it did, and an open one, "still owed" too, what the what-if plans, less what was paid. Of 1,000 with 300 paid, 1,200 leaves 900. Days that
   move take their bills along by their order in the month (§7), with what covers took of them.
 - **A refund** is of the newest charge of its category that it is 25 to 110 % of, on its day or before. If bills took that charge and none of them
   is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
