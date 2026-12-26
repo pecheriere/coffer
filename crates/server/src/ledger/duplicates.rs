@@ -348,6 +348,7 @@ pub(crate) async fn absorb(
     tx.answer_noted_questions(&[sides]).await?;
     let said = SaidOfBills::read(tx, duplicate.id).await?;
     let matched = Matched::read(tx, duplicate.id).await?;
+    let first_linked = tx.first_linked(duplicate.id).await?;
     let discarded = orders.unset(said.unset(merged_away(duplicate, target.id)?));
     // One that held several records, or that a person entered, may have orders of its own. A
     // record of an unbound provider account may come back, so it counts too.
@@ -368,6 +369,9 @@ pub(crate) async fn absorb(
     let changes = carried.give(tx, now, &kept, changes).await?;
     let sides = (&kept, duplicate);
     let changes = matched.give(tx, now, sides, changes).await?;
+    for (bill, first) in first_linked {
+        tx.keep_first_linked(target.id, bill, first).await?;
+    }
     tx.append_audit(now, &entry("transaction.merged", duplicate.id, discarded))
         .await?;
     tx.append_audit(now, &entry("transaction.merge", target.id, changes))

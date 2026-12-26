@@ -445,6 +445,101 @@ async fn a_bill_that_less_than_its_amount_closed_takes_no_payment_back() {
     }
 }
 
+impl Paid {
+    /// 5.00 of 6 November and 3.00 of the 7th closed the rent of 10.00 together: it is approximate, or
+    /// somebody said that they were all of it.
+    async fn for_less(approximate: bool) -> (Self, [TransactionId; 2]) {
+        let home = Self::new(true).await;
+        let first = home.pay_jointly(6, 500).await;
+        let second = home.rent.pay("2026-11-07", 300).await;
+        if approximate {
+            assert_eq!(home.rent.agent_marks(true).await.0, 200);
+        } else {
+            let due = date(2026, 11, 5);
+            home.rent.answer(due, BillSaid::PaidInFull).await;
+        }
+        home.a_second_passes();
+        (home, [first, second])
+    }
+
+    fn a_second_passes(&self) {
+        let second = jiff::SignedDuration::from_secs(1);
+        self.rent.world.server.clock.advance(second);
+    }
+
+    /// Has the database be as one of before migration 0072, and then as that leaves it.
+    async fn is_upgraded(&self) {
+        // As the columns are once added: with nothing in them.
+        let added = "UPDATE bill_payments SET left_out_at = NULL, linked_at = NULL";
+        self.rent.plant(added, "").await;
+        let upgrade =
+            include_str!("../../../../../store/migrations/0072_bill_links_left_out_at.sql");
+        let (_, fills) = upgrade.split_once("made.\n").unwrap();
+        self.rent.plant(fills, "").await;
+        self.a_second_passes();
+    }
+}
+
+/// 5.00 and 3.00 closed a bill of 10.00 together. The 5.00 count for nothing for a time, and nobody
+/// pays anything else meanwhile: the bill is paid by both again.
+#[tokio::test]
+async fn payments_that_closed_a_bill_for_less_together_both_stay() {
+    for approximate in [false, true] {
+        for how in EVERY_WAY {
+            let (home, both) = Paid::for_less(approximate).await;
+            let mark = home.leave_out(both[0], how).await;
+            home.count_again(both[0], how, mark).await;
+            let case = format!("{how:?}, approximate {approximate}");
+            assert_eq!(home.rent.paying().await, november(&both), "{case}");
+        }
+    }
+}
+
+/// The 3.00 are merged into another payment of theirs while the 5.00 count for nothing, after a member
+/// said that they paid the bill: they are no new payment of it, and both stay.
+#[tokio::test]
+async fn a_payment_merged_meanwhile_closed_its_bill_all_along() {
+    let (home, [first, second]) = Paid::for_less(true).await;
+    let rent = &home.rent;
+    let mark = home.leave_out(first, Out::Transfer).await;
+    home.a_second_passes();
+    rent.link_by_hand(second, date(2026, 11, 5), 300).await;
+    let same = rent.pay("2026-11-07", 300).await;
+    let world = &rent.world;
+    let ledger = world.server.app_state().ledger;
+    let merged = ledger.merge(&world.alice, same, second, true).await;
+    merged.unwrap();
+
+    home.count_again(first, Out::Transfer, mark).await;
+
+    assert_eq!(rent.paying().await, november(&[first, same]));
+}
+
+/// Before migration 0072 nobody noted since when a payment is left out. In doubt whether the 3.00 came
+/// meanwhile, the 5.00 stay. What is linked after the upgrade did come meanwhile, and closed the bill.
+#[tokio::test]
+async fn a_payment_left_out_before_the_upgrade_stays_in_doubt() {
+    for approximate in [false, true] {
+        for how in EVERY_WAY {
+            let (home, both) = Paid::for_less(approximate).await;
+            let mark = home.leave_out(both[0], how).await;
+            home.is_upgraded().await;
+            home.count_again(both[0], how, mark).await;
+            let case = format!("{how:?}, approximate {approximate}");
+            assert_eq!(home.rent.paying().await, november(&both), "{case}");
+        }
+    }
+    let home = Paid::new(true).await;
+    let rent = &home.rent;
+    assert_eq!(rent.agent_marks(true).await.0, 200);
+    let first = home.pay_jointly(6, 500).await;
+    let mark = home.leave_out(first, Out::Transfer).await;
+    home.is_upgraded().await;
+    let second = rent.pay("2026-11-07", 300).await;
+    home.count_again(first, Out::Transfer, mark).await;
+    assert_eq!(rent.paying().await, november(&[second]), "linked since");
+}
+
 /// Two payments are transfers, and a third pays the bill or doesn't. However the two are said to be
 /// payments again, together or one after the other, one payment is left.
 #[tokio::test]

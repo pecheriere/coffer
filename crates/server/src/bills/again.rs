@@ -2,11 +2,12 @@
 //! account left out or a possible duplicate (bill matching design §7): it goes if other payments
 //! paid its bill meanwhile. Nothing else asks that of a link, and never of one somebody made.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use coffer_domain::bills::{BillId, BillLink, paid_again};
+use coffer_domain::bills::{BackLink, BillId, BillLink, paid_again};
 use coffer_domain::ids::{PlannedItemId, TransactionId};
 use coffer_store::{PaymentRow, StoreError, StoreTx};
+use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::Household;
@@ -23,22 +24,27 @@ fn key(link: &BillLink) -> Key {
 #[derive(Default)]
 pub(super) struct LeftOut {
     out: BTreeSet<Key>,
-    back: BTreeSet<Key>,
+    /// With the time since when they didn't.
+    back: BTreeMap<Key, Timestamp>,
 }
 
 impl LeftOut {
-    /// Reads them, and notes those that are left out since the last matching.
-    pub(super) async fn read(tx: &mut StoreTx, day: Date) -> Result<Self, StoreError> {
+    /// Reads them, and notes those that are left out since the last matching: from `now` on.
+    pub(super) async fn read(
+        tx: &mut StoreTx,
+        day: Date,
+        now: Timestamp,
+    ) -> Result<Self, StoreError> {
         let mut found = Self::default();
         for one in tx.links_left_out(day).await? {
             let (transaction, bill) = key(&one.link);
-            if one.counts {
-                found.back.insert((transaction, bill));
-                continue;
-            }
-            found.out.insert((transaction, bill));
-            if !one.is_noted {
-                tx.leave_link_out(transaction, bill, true).await?;
+            if !one.counts {
+                found.out.insert((transaction, bill));
+                if one.since.is_none() {
+                    tx.leave_link_out(transaction, bill, Some(now)).await?;
+                }
+            } else if let Some(since) = one.since {
+                found.back.insert((transaction, bill), since);
             }
         }
         Ok(found)
@@ -46,8 +52,8 @@ impl LeftOut {
 
     /// Notes those that are left out now, as the matching that would have done so failed and was taken
     /// back. Else nobody would know, once it can be done, that one that counts again didn't meanwhile.
-    pub(super) async fn note(tx: &mut StoreTx, day: Date) {
-        if let Err(error) = Self::read(tx, day).await {
+    pub(super) async fn note(tx: &mut StoreTx, day: Date, now: Timestamp) {
+        if let Err(error) = Self::read(tx, day, now).await {
             tracing::error!(
                 ?error,
                 "which payments count for nothing for now isn't noted"
@@ -61,7 +67,7 @@ impl LeftOut {
         &self,
         bills: &BTreeSet<BillId>,
     ) -> impl Iterator<Item = TransactionId> {
-        let back = self.back.iter().filter(|(_, bill)| bills.contains(bill));
+        let back = self.back.keys().filter(|(_, bill)| bills.contains(bill));
         back.map(|(transaction, _)| *transaction)
     }
 }
@@ -87,14 +93,16 @@ impl Household {
             .iter()
             .filter(|link| unread.contains(&link.transaction));
         let unsure: BTreeSet<BillId> = unsure.map(|link| link.bill).collect();
-        let back = kept
-            .iter()
-            .filter(|link| left_out.back.contains(&key(link)));
-        let back: Vec<BillLink> = back
-            .filter(|link| !unsure.contains(&link.bill))
-            .copied()
-            .collect();
-        let items: BTreeSet<PlannedItemId> = back.iter().map(|link| link.bill.item).collect();
+        let mut back = Vec::new();
+        for link in kept.iter().filter(|link| !unsure.contains(&link.bill)) {
+            if let Some(since) = left_out.back.get(&key(link)) {
+                back.push(BackLink {
+                    link: *link,
+                    since: tx.linked_since(link.bill, *since).await?,
+                });
+            }
+        }
+        let items: BTreeSet<PlannedItemId> = back.iter().map(|one| one.link.bill.item).collect();
         let counted = kept
             .iter()
             .filter(|link| !left_out.out.contains(&key(link)));
@@ -102,8 +110,7 @@ impl Household {
         let found = paid_again(&self.as_paid(&items, &counted, rows), &back);
 
         for link in &found.stay {
-            tx.leave_link_out(link.transaction, link.bill, false)
-                .await?;
+            tx.leave_link_out(link.transaction, link.bill, None).await?;
         }
         let gone: BTreeSet<Key> = found.gone.iter().map(key).collect();
         kept.retain(|link| !gone.contains(&key(link)));

@@ -1,9 +1,11 @@
 //! A payment that counts again may have a bill that others paid meanwhile (design §7).
 
+use std::collections::BTreeSet;
+
 use jiff::civil::{Date, date};
 
 use super::Home;
-use crate::bills::{BillId, BillLink, BillSaid, LinkBasis, PaidAgain, paid_again};
+use crate::bills::{BackLink, BillId, BillLink, BillSaid, LinkBasis, PaidAgain, paid_again};
 use crate::ids::{PlannedItemId, TransactionId};
 
 const NOV: Date = date(2026, 11, 5);
@@ -34,10 +36,18 @@ fn of(links: &[BillLink]) -> Vec<TransactionId> {
     links.iter().map(|link| link.transaction).collect()
 }
 
+/// The link at that place, which stopped counting before the others were made.
+fn first_of(links: &[BillLink], at: usize) -> BackLink {
+    BackLink {
+        link: links[at],
+        since: of(links).into_iter().collect(),
+    }
+}
+
 /// Which of the payments, by their place, go when those of `back` count again.
 fn gone(paid: &[i64], back: &[usize]) -> Vec<usize> {
     let (home, _, links) = paid_by(paid);
-    let back: Vec<BillLink> = back.iter().map(|&at| links[at]).collect();
+    let back: Vec<_> = back.iter().map(|&at| first_of(&links, at)).collect();
     let found = paid_again(&home.input, &back);
     assert_eq!(found.gone.len() + found.stay.len(), back.len());
     let gone = of(&found.gone);
@@ -96,8 +106,29 @@ fn what_closes_a_bill_with_the_others_decides() {
         if let Some(said) = said {
             home.say(rent, NOV, said);
         }
-        let found = paid_again(&home.input, &links[..1]);
+        let mut back = [first_of(&links, 0)];
+        let found = paid_again(&home.input, &back);
         assert_eq!(found.gone.len(), usize::from(goes), "{what}");
+        // Of one that paid it beside this one all along, nothing is said.
+        back[0].since.clear();
+        let found = paid_again(&home.input, &back);
+        assert_eq!(found.gone.len(), 0, "{what}, paid together");
+    }
+}
+
+/// 500 and 300 closed an approximate bill together. Both count again at once, and both stay, unless a
+/// third closed it meanwhile.
+#[test]
+fn payments_that_closed_a_bill_together_stay_together() {
+    for (paid, goes) in [(vec![500, 300], 0), (vec![500, 300, 400], 2)] {
+        let (mut home, rent, links) = paid_by(&paid);
+        home.mark(rent, NOV, true);
+        let since: BTreeSet<_> = of(&links[2..]).into_iter().collect();
+        let back = [0, 1].map(|at| BackLink {
+            link: links[at],
+            since: since.clone(),
+        });
+        assert_eq!(paid_again(&home.input, &back).gone.len(), goes, "{paid:?}");
     }
 }
 
@@ -105,11 +136,12 @@ fn what_closes_a_bill_with_the_others_decides() {
 #[test]
 fn a_link_that_counts_for_nothing_still_waits() {
     let (mut home, rent, links) = paid_by(&[1_000, 1_000]);
+    let back = [first_of(&links, 0)];
     let dates = std::mem::take(&mut home.item(rent).dates);
-    assert_eq!(paid_again(&home.input, &links[..1]), PaidAgain::default());
+    assert_eq!(paid_again(&home.input, &back), PaidAgain::default());
     home.item(rent).dates = dates;
     let payment = links[0].transaction;
     let payments = &mut home.input.payments;
     payments.retain(|one| one.transaction != payment);
-    assert_eq!(paid_again(&home.input, &links[..1]), PaidAgain::default());
+    assert_eq!(paid_again(&home.input, &back), PaidAgain::default());
 }
