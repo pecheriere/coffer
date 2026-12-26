@@ -37,7 +37,8 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   projection, day by day over 3 months with its low point and, in `projection/causes.rs`, what caused it, so the three can't disagree;
   `coming.rs` lists the dates those lines count and the late ones, one by one, with the goals due, and works out none itself;
   `old_rule.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
-  what became of a bill reads, `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
+  what became of a bill reads, `stored_bills.rs` the builder that takes its place in step 9 of the bill matching design, from the stored links and answers, handed in only by tests until then
+  (`stored_bills/refunds.rs` what refunds beside those bills do to budgets), `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
   income already arrived and which may have (spec R9d),
   `months.rs` keeps the one record of closed months (spec R9c) that past buckets, long budgets and
   `plan_report/rollover.rs` read (`openings.rs` says what they left to each budget at the start of a month), with `months/pairing.rs` matching its payments once and
