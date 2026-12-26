@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use coffer_domain::bills::BillSaid;
 use coffer_store::BillItemSaid;
+use proptest::test_runner::FileFailurePersistence;
 
 use super::*;
 
@@ -724,9 +725,24 @@ fn cases() -> u32 {
     asked.map_or(10, |cases| cases.parse().unwrap())
 }
 
+/// The file of the seeds that one test found. By default the tests of a source file share one, and each
+/// plays the seeds of all.
+macro_rules! seeds_of {
+    ($test:literal) => {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/proptest-regressions/matching/bill_links/answered/ways/turns/",
+            $test,
+            ".txt"
+        )
+    };
+}
+use seeds_of;
+
 /// A case that fails is made shorter for 5 s at most, unless `PROPTEST_MAX_SHRINK_TIME` asks for
 /// another time: nextest ends a test after 30 s, and what it ends never prints its case and seed.
-fn config() -> Config {
+/// That goes to the file of `seeds`, whose cases are played first.
+fn config(seeds: &'static str) -> Config {
     let config = Config::with_cases(cases());
     let max_shrink_time = match config.max_shrink_time {
         0 => 5_000,
@@ -734,6 +750,7 @@ fn config() -> Config {
     };
     Config {
         max_shrink_time,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(seeds))),
         ..config
     }
 }
@@ -742,25 +759,37 @@ fn config() -> Config {
 // what it rests on. After each of the agent's, every word of the member's is as it was, and so is
 // each bill they answered for, on the day it has since. Four tests, so that they run side by side.
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(config(seeds_of!("monthly")))]
 
     /// The rent is due every month when the turns begin, in November.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_monthly_bills(turns in turns()) {
         hold(false, false, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("settled_monthly")))]
 
     /// The same once November is over and settled.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_settled_monthly_bills(turns in turns()) {
         hold(false, true, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("weekly")))]
 
     /// The rent is due every week when the turns begin, in November.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_weekly_bills(turns in turns()) {
         hold(true, false, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("settled_weekly")))]
 
     /// The same once November is over and settled.
     #[test]

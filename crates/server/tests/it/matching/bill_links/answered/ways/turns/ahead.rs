@@ -475,7 +475,7 @@ async fn a_payment_is_free_as_its_day_comes_if_what_came_meanwhile_was_all_of_th
 }
 
 proptest! {
-    #![proptest_config(Config::with_cases(cases()))]
+    #![proptest_config(config(seeds_of!("ahead/monthly")))]
 
     /// The rent is due every month, in November or once it is over and settled.
     #[test]
@@ -484,6 +484,10 @@ proptest! {
     ) {
         hold(false, is_over, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("ahead/weekly")))]
 
     /// The same with a rent of every week.
     #[test]
@@ -492,6 +496,10 @@ proptest! {
     ) {
         hold(true, is_over, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("ahead/closed_for_less")))]
 
     /// Of a rent that is approximate, monthly or weekly, in November.
     #[test]
