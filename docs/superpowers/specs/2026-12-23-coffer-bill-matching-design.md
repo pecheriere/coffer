@@ -519,6 +519,13 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
 - **Months.** A bill's plan, payments and overspend sit in the bucket of the month of its date, whenever it was
   paid. What a payment paid is in no budget's spending. An open bill of an earlier month that is still held is also
   in this month's needs, on a line that names its month.
+- **A bill comes before a goal.** What is linked to a bill was not spent on a goal, though the payment is filed to one, however
+  long ago. It is taken from the payment's parts that no goal has, those in the bill's category first, and from parts of goals
+  only after all of them. 100 are set aside for a roof, and one payment of 100 filed to it paid a repair of 100: of the 900 left
+  the roof keeps its 100, and 800 are free. Of 60 for the roof and 40 of groceries, a grocery bill of 40 leaves the roof 60 spent,
+  and one of 70 leaves it 30. A payment linked whole leaves a goal nothing, what a split gave back to it included. As for budgets,
+  a link to a date that is gone or to a bill in another currency takes its payment off the goal too, and the unlinked rest of a payment that may be
+  another bill's counts only for what that bill holds: these may ask for too much. An unlinked payment filed to a goal is the goal's.
 - **A part payment** lowers what is needed on the date of its bill, whenever it was made, and only in a window that
   holds that date. On 29 January 300 are paid of a rent of 1,000 due on 1 February: January needs 0 for it and not 300
   less, February needs 700, and the projection takes 700 on the 1st. The forecast's line says 1,000 in `gross`, 300 in
@@ -534,6 +541,9 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   budgets get the refund, so that the need doesn't fall with it.
   A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
   clothes taken back: a coat of 50 bought before it stays bought.
+  One filed to a goal is of the newest such charge filed to the same goal, by the same rule, and one filed to no goal may be of a
+  charge that bills took from a goal. A hamper of 100 was paid with 60 of the roof's and 40 of groceries, and both came back as they were
+  filed: neither the roof nor the groceries get them. Filed to a goal that wasn't charged, it lowers what that goal spent, which may ask for too much.
 - **What bills take comes off what the month really spent,** also when more came back. 200 of groceries were bought and 300 of last month's rent
   came back: the month got 100 back, the 300 are no budget's, and 200 are spent.
 - **A what-if counts from the first day of the month it is asked in.** Earlier months keep their dates, as a change of plan never changes what was.
@@ -579,7 +589,7 @@ in the API. A wrong charge of a quarter of the plan or more closes the bill by i
 - **I2. The turn of a month changes nothing.** Between two days with no write, a bill changes only because its date
   came, its 60 days are over, or a newer balance now shows its payment.
 - **I3. One owner.** A transaction's links never add up to more than it, and what is linked is in no budget's
-  spending.
+  or goal's spending.
 - **I4. One answer.** For one day, every endpoint reports the same state and amount for every bill.
 - **I5. While a bill is held, no answer that it was paid, was skipped, ended or isn't this payment's raises the need,**
   covers included. Before an answer the need is at least that of every reading in which one payment pays one bill.

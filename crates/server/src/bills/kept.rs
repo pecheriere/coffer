@@ -139,7 +139,7 @@ impl Standing {
             let category = month.map(|month| bills.item.values_in(month).category);
             let is_elsewhere = rows.get(&one.transaction).is_some_and(|row| {
                 let mut filed = row.parts.iter();
-                row.is_a_goals
+                row.is_a_goals()
                     || filed.any(|part| part.category.is_some() && part.category != category)
             });
             if is_elsewhere {

@@ -258,6 +258,7 @@ fn part_paid_with_a_split() -> (Need, TransactionId, BillId) {
     let parts = &mut home.payment(paid).parts;
     parts[0].amount_minor = 82;
     parts.push(PaymentPart {
+        goal: None,
         category: Some(other_category()),
         amount_minor: -27,
     });

@@ -392,6 +392,7 @@ fn add_payment(home: &mut Home, (amount, name, on, filed, flagged, is_foreign): 
     // Each part has something, and the first the rest.
     let parts = i64::try_from(filed.len()).unwrap().min(*amount);
     let part = |(at, category): (usize, &usize)| PaymentPart {
+        goal: None,
         category: categories()[*category],
         amount_minor: if at == 0 { amount - parts + 1 } else { 1 },
     };
