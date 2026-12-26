@@ -49,7 +49,8 @@ struct Kept {
     costs: Amount,
     off: BTreeMap<TransactionId, Off>,
     /// Whether its payments closed it and none that it needed was taken from it since. One that is left
-    /// out for now is still its payment.
+    /// out for now is still its payment, so they closed it too if they came to all of it, that one
+    /// counted, before a change of plan.
     was_closed: bool,
     /// Its payments that are left out for now.
     out: BTreeMap<TransactionId, Out>,
@@ -510,7 +511,17 @@ impl Corrected {
                     || has.of(now).any(|link| link.closes);
                 let is_paid_but_for_now =
                     kept.stands(&pays) != Paid::Not || is_all && pays.values().sum::<i64>() > 0;
+                // Whether a bill was paid is read as if nothing were left out (§7). So one that all its
+                // payments came to before another plan keeps its amount, and is closed by them as they
+                // count again, though it was never shown so.
+                let is_kept_for_now = only_plans(one)
+                    && has
+                        .of(now)
+                        .any(|link| has.left_out.contains(&link.transaction))
+                    && (stood, held) == (Paid::Whole, Paid::Whole)
+                    && !is_closed_by_a_word(shown);
                 kept.was_closed = Kept::is_closed_by_payments(shown)
+                    || is_kept_for_now
                     || kept.was_closed && is_paid_but_for_now && !is_opened;
                 kept.is_shown(shown, (stood, kept.stands(&pays)));
             }

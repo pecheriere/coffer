@@ -283,6 +283,34 @@ async fn a_bill_that_another_payment_covers_stays_paid_at_what_it_was() {
     assert_eq!(home.of_november().await, json!(["paid", 1, 300, 0]));
 }
 
+/// 500 and 300 paid 800 of the rent of 1,000. Alice leaves their account out, plans a cent and then
+/// 1,200, and counts the account again. As she planned the 1,200 the two had paid all of the cent, were
+/// it not for the account: the bill keeps that amount, as if the account had counted all along. Then the
+/// 500 alone come to all of it, so the 300 are free, and pay the rent of the next week if there is one.
+#[tokio::test]
+async fn a_bill_that_what_is_left_out_covers_keeps_its_amount_as_another_is_planned() {
+    let (plans_a_cent, plans_1_200) = (23, 13);
+    let turns = [
+        (
+            (LEAVES_THE_ACCOUNT_OUT, 0, 0, false),
+            json!(["open", 1_000, 0, 1_000]),
+        ),
+        ((plans_a_cent, 0, 0, false), json!(["open", 1, 0, 1])),
+        ((plans_1_200, 0, 0, false), json!(["open", 1, 0, 1])),
+        (
+            (COUNTS_THE_ACCOUNT, 0, 0, false),
+            json!(["paid", 1, 500, 0]),
+        ),
+    ];
+    let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+    for is_weekly in [false, true] {
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
 /// Plays `turns` after a rent that costs about 1,000, which the 300 pay while the 500 are of a day to
 /// come, and of which Alice took the name off. Each comes with what it leaves of the first bill, or
 /// `Null` while the item is paused and shows none.
