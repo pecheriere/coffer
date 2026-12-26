@@ -633,6 +633,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) -
         assert!(!done.as_ref().is_err_and(is_failure), "a turn failed");
         home.links_wait_for_their_day(one, &ahead).await;
         home.rent.taking_up_is_as_tried().await;
+        home.rent.a_later_write_changes_no_bill().await;
         if one.kind == DELETES && done.is_ok() {
             let of_storage = before.of_storage();
             let is_nobodys = before.on_days(Some).len() == of_storage.len();
