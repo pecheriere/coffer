@@ -30,6 +30,7 @@ use jiff::civil::Date;
 
 use super::bills_paid::occurrences_paid;
 use super::buckets::{carries_excess, long_budgets, skips_a_month};
+use super::openings::opening_of;
 use super::reduction::{ItemAdjustment, KeptItem, PoolKey, all_items, is_stored_budget, pool_key};
 use super::{
     Caution, ForecastError, ForecastInput, ItemInput, LineSource, LongBudget, count, money,
@@ -338,6 +339,14 @@ impl CoverMoves {
         }
         let long = long_budgets(&input.items, month)?;
         let mut parties = parties(all_items(input, kept), month, &long, by_item)?;
+        // What covers did before a budget's opening is in the opening.
+        for one in &long {
+            if let Some(opening) = opening_of(input, one, month)
+                && let Some(party) = parties.get_mut(&(one.item, one.amount.currency))
+            {
+                party.since = opening.month;
+            }
+        }
         let mut covers: Vec<&CoverInput> = input
             .covers
             .iter()

@@ -121,6 +121,7 @@ fn household() -> ForecastInput {
         unbound: Vec::new(),
         feeds: Vec::new(),
         covers: Vec::new(),
+        openings: Vec::new(),
         cover_months: None,
     }
 }

@@ -90,7 +90,8 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
     let long = long_budgets(&forecast.items, month)?;
     let left_to_budgets = reduction.left_to_budgets.clone();
     let shares = shares::monthly_shares(&forecast.items, month, left_to_budgets, &long);
-    let long_spent = shares::long_budgets_spent(&long, month, input.months.as_ref())?;
+    let through = (month, month);
+    let long_spent = long_budgets_spent(forecast, &long, through, input.months.as_ref())?;
     let mut buckets = Vec::new();
     let mut goals = Vec::new();
     for (index, item, adjustment) in reduction.items(forecast) {

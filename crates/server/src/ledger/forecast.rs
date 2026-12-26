@@ -505,6 +505,8 @@ pub(super) fn input(
         unbound,
         feeds,
         covers: super::covers::cover_inputs(&data.covers),
+        // Read only beside stored bills, which nothing hands in yet.
+        openings: Vec::new(),
         cover_months: None,
     }
 }

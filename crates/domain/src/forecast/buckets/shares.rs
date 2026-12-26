@@ -11,10 +11,12 @@ use jiff::civil::Date;
 
 use super::period::{LongBudget, is_long_budget, long_budgets, skips_a_month};
 use crate::forecast::months::MonthsRecord;
+use crate::forecast::openings::opening_of;
 use crate::forecast::reduction::{
     Occurrence, PoolKey, is_stored_budget, occurrences, pool_key, spend_on_budgets,
 };
-use crate::forecast::{ForecastError, ItemInput, LineSource};
+use crate::forecast::stored_months::left_by_stored_bills;
+use crate::forecast::{ForecastError, ForecastInput, ItemInput, LineSource};
 use crate::ids::PlannedItemId;
 use crate::plan::CalendarMonth;
 
@@ -81,22 +83,50 @@ pub(in crate::forecast) fn carries_excess(
 }
 
 /// What each budget in `asked`, those [`long_budgets`] lists for `month`, spent over its period
-/// through `month`, never below 0: its share of what its category spent each month past the bills
-/// and the budgets repeating monthly or more often. Each month fills the budgets it had then.
+/// through the month `through`, `month` or the one before, never below 0: its share of what its
+/// category spent each month past the bills and the budgets repeating monthly or more often. Each
+/// month fills the budgets it had then.
+///
+/// Beside bills handed in, one that has an [opening](opening_of) starts the opening's month with
+/// what that says was gone, lent money too, and shares what is spent from there on.
 ///
 /// # Errors
 /// [`ForecastError::IncompleteInput`] when `record` misses a month since the first of the periods
-/// starts; [`ForecastError::OutOfRange`] when a period is past the calendar's end.
+/// starts, or since the opening of the one that has one; [`ForecastError::OutOfRange`] when a period
+/// is past the calendar's end.
 pub(in crate::forecast) fn long_budgets_spent(
+    forecast: &ForecastInput,
     asked: &[LongBudget],
-    month: CalendarMonth,
+    (month, through): (CalendarMonth, CalendarMonth),
     record: Option<&MonthsRecord>,
 ) -> Result<BTreeMap<PlannedItemId, i128>, ForecastError> {
-    let mut used = long_budgets_used(asked, month, record)?;
+    let mut used = long_budgets_used(forecast, asked, (month, through), record)?;
     for minor in used.values_mut() {
         *minor = (*minor).max(0);
     }
     Ok(used)
+}
+
+/// Has each budget with an opening in `month` start it from there: those `asked`, and any other
+/// whose period is over by now, since it had its share of the months it held.
+fn open(
+    forecast: &ForecastInput,
+    asked: &[LongBudget],
+    month: CalendarMonth,
+    record: &MonthsRecord,
+    spent: &mut BTreeMap<PeriodId, i128>,
+) -> Result<(), ForecastError> {
+    if forecast.openings.iter().all(|one| one.month != month) {
+        return Ok(());
+    }
+    let others = long_budgets(&record.items, month)?;
+    for one in others.iter().chain(asked) {
+        let opening = opening_of(forecast, one, month);
+        if let Some(opening) = opening.filter(|opening| opening.month == month) {
+            spent.insert(period_id(one), opening.used(one, &record.items)?);
+        }
+    }
+    Ok(())
 }
 
 /// As [`long_budgets_spent`], and below 0 where more was refunded than spent: what is spent next
@@ -105,19 +135,30 @@ pub(in crate::forecast) fn long_budgets_spent(
 /// # Errors
 /// As [`long_budgets_spent`].
 pub(in crate::forecast) fn long_budgets_used(
+    forecast: &ForecastInput,
     asked: &[LongBudget],
-    month: CalendarMonth,
+    (read_in, month): (CalendarMonth, CalendarMonth),
     record: Option<&MonthsRecord>,
 ) -> Result<BTreeMap<PlannedItemId, i128>, ForecastError> {
-    let Some(first_day) = asked.iter().map(|one| one.period.from).min() else {
+    let starts = asked.iter().map(|one| {
+        let opening = opening_of(forecast, one, read_in);
+        opening.map_or(one.period.from, |opening| opening.month.first_day())
+    });
+    let Some(first_day) = starts.min() else {
         return Ok(BTreeMap::new());
     };
     let mut in_month = CalendarMonth::of(first_day).map_err(|_| ForecastError::OutOfRange)?;
     let record = record
         .filter(|record| record.covers(in_month, month))
         .ok_or(ForecastError::IncompleteInput)?;
+    let by_stored_bills = left_by_stored_bills(forecast, record)?;
+    let on_budgets = |month, key| match &by_stored_bills {
+        Some(left) => left.get(&(month, key)).copied().unwrap_or_default(),
+        None => record.on_budgets(month, key),
+    };
     let mut spent: BTreeMap<PeriodId, i128> = BTreeMap::new();
     while in_month <= month {
+        open(forecast, asked, in_month, record, &mut spent)?;
         let started: Vec<LongBudget> = asked
             .iter()
             .filter(|one| one.period.from <= in_month.first_day())
@@ -126,7 +167,7 @@ pub(in crate::forecast) fn long_budgets_used(
         let keys: BTreeSet<PoolKey> = started.iter().map(key_of).collect();
         let mut pools: BTreeMap<PoolKey, i128> = keys
             .iter()
-            .map(|&key| (key, record.on_budgets(in_month, key)))
+            .map(|&key| (key, on_budgets(in_month, key)))
             .collect();
         spend_on_budgets(monthly_budgets(&record.items, in_month), &mut pools);
 
@@ -144,6 +185,10 @@ pub(in crate::forecast) fn long_budgets_used(
             share(left, &of_key, &mut spent);
         }
         in_month = in_month.next();
+    }
+    if in_month == read_in {
+        // As the month before left it, which is what an opening of `read_in` says.
+        open(forecast, asked, in_month, record, &mut spent)?;
     }
     Ok(asked
         .iter()

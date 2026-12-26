@@ -70,7 +70,7 @@ pub(in crate::forecast) fn not_needed(
     let (long_spent, last_month) = if from.is_some() {
         let months = input.cover_months.as_ref();
         (
-            long_budgets_spent(&covers.long, month, months)?,
+            long_budgets_spent(input, &covers.long, (month, month), months)?,
             as_last_month_left(input, month, months)?,
         )
     } else {

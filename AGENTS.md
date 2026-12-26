@@ -41,7 +41,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   (`stored_bills/refunds.rs` what refunds beside those bills do to budgets), `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
   income already arrived and which may have (spec R9d),
   `months.rs` keeps the one record of closed months (spec R9c) that past buckets, long budgets and
-  `plan_report/rollover.rs` read (`openings.rs` says what they left to each budget at the start of a month), with `months/pairing.rs` matching its payments once and
+  `plan_report/rollover.rs` read (`openings.rs` says what they left to each budget at the start of a month, and which such opening a budget goes on from beside bills handed in, for which `stored_months.rs` says what each month left to budgets), with `months/pairing.rs` matching its payments once and
   `months/this_month.rs` keeping it in step with the forecast, and `buckets.rs` says what each
   bill, budget and goal planned, spent and has left in one month, from the same pieces again, with
   `buckets/period.rs` for a budget that repeats less often than monthly and `buckets/shares.rs`

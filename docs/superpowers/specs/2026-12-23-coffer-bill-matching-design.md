@@ -762,6 +762,15 @@ part of `months.rs`, about 1,000 lines. An estimate of what is added, without te
   item that is or was a budget then stays on the list until the next start. Items that only ever were bills don't wait.
   **A missing row** means that nothing was carried: the budget starts that month with its whole amount. A budget whose period began before
   that month and that has no row, because it was made or made a budget after the job, is worked out by the new rule from the first day of its period.
+  **How a row is read.** A period begun before the row's month goes on from the row. From that month on it counts what its category spent
+  beside the stored bills, and the covers of that month and later ones. No older purchase, bill or cover is read for it. A garden of 1,000 a
+  quarter spent 200 and lent 100 in October: the row says 700, and with 50 spent in November 650 are left. Its bucket shows the 100 with
+  what was spent: 350 of 1,000. Budgets of one category share each later month from what each had used by then, and one without a row takes
+  no older purchase off another's. A period that begins in the row's month or later reads no row, nor does any month before it.
+  A change of plan since counts on top: at 1,200 from December the garden has 200 more. A row in another currency than the budget has now isn't read.
+  The row doesn't say which amount it was worked out from. If the amount changed within the row's own month, the largest of that month
+  counts: raised to 1,200 in November, the garden shows 700 and not 900 until its period ends, which is too little and never too much.
+  A row above the amount shows no more than the amount, and the next purchases come out of the rest first.
 - The first matching goes through the items in a job of short transactions, one for each item, like the net worth rebuild. Until it
   reaches an item, that item reads as one whose matching failed: open, held and said. It reads the payments from 7 days before the
   item's `owed_from` on, however long ago that is, and no older one: that is the first payment that can pay a bill that is owed, and older bills are history.

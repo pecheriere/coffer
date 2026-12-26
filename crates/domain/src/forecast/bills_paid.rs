@@ -72,6 +72,7 @@ impl ForecastInput {
             unbound: Vec::new(),
             feeds: Vec::new(),
             covers,
+            openings: Vec::new(),
             cover_months: None,
         }
     }
