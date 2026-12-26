@@ -204,36 +204,18 @@ pub(super) fn opening_of<'a>(
     openings.max_by_key(|opening| opening.month)
 }
 
-/// The first day whose purchases count for `one` when it is read in `month`, whenever they came: its
-/// [opening](opening_of)'s, or that of its period without one.
-pub(super) fn counts_from(input: &ForecastInput, one: &LongBudget, month: CalendarMonth) -> Date {
-    let opening = opening_of(input, one, month);
+/// The first day whose purchases, as they are known now, change what `one` has left in `month`: that
+/// of its period, or the month's of an [opening](opening_of) that doesn't say which it held.
+pub(super) fn known_from(input: &ForecastInput, one: &LongBudget, month: CalendarMonth) -> Date {
+    let opening = opening_of(input, one, month).filter(|opening| opening.worked_out.is_none());
     opening.map_or(one.period.from, |opening| opening.month.first_day())
 }
 
-/// Whether `row`, of the category and currency of `one` and posted by the end of `month`, counts for
-/// it in `month` beside its [opening](opening_of).
-pub(super) fn counts_beside_opening(
-    input: &ForecastInput,
-    one: &LongBudget,
-    month: CalendarMonth,
-    row: &SpentTransaction,
-) -> bool {
-    if row.posted_on >= counts_from(input, one, month) {
-        return true;
-    }
-    let opening = opening_of(input, one, month);
-    let parts = opening.and_then(|opening| opening.worked_out.as_ref());
-    parts.is_some_and(|parts| {
-        row.posted_on >= one.period.from
-            && (row.posted_on < parts.first_day() || parts.holds(row.transaction).is_none())
-    })
-}
-
 /// The first month that the [record of months](super::record_months) must hold for the budgets of
-/// [`long_budgets`] in `month`: the first of their periods, and where an [opening](BudgetOpening)
-/// stands for one, the first of those that shared its category with it. A purchase that comes late
-/// is shared among them anew. `None` without such a budget.
+/// [`long_budgets`] in `month`: the first of their periods and, beside [openings](BudgetOpening), of
+/// those that share a category with one of them. What came late, and what a budget without an opening
+/// spent, is shared among them all. `None` without such a budget. It says where
+/// [`ForecastInput::cover_months`] starts too.
 ///
 /// # Errors
 /// [`ForecastError::OutOfRange`] when a period runs past the calendar's end.
@@ -244,22 +226,15 @@ pub fn long_budgets_read_from(
     let long = long_budgets(&input.items, month)?;
     let first = long
         .iter()
-        .map(|one| since::read_from(input, one, month).min(one.period.from));
-    first.min().map(month_of).transpose()
+        .map(|one| since::read_from(input, one, month).min(one.period.from))
+        .min();
+    first.map(month_of).transpose()
 }
 
 impl OpeningParts {
     /// The first day of the period it was written for.
     pub(super) fn first_day(&self) -> Date {
         self.dated.first_of_month()
-    }
-
-    /// What it held of `transaction`, if it held it.
-    pub(super) fn holds(&self, transaction: TransactionId) -> Option<&HeldPurchase> {
-        let at = self
-            .held
-            .binary_search_by_key(&transaction, |one| one.transaction);
-        self.held.get(at.ok()?)
     }
 }
 

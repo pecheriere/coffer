@@ -17,7 +17,9 @@ use jiff::civil::Date;
 use super::{BudgetOpening, OpeningParts, month_of, opening_of};
 use crate::forecast::buckets::{BucketPeriod, shared_until};
 use crate::forecast::stored_months::StoredMonths;
-use crate::forecast::{ForecastError, ForecastInput, ItemInput, LineSource, LongBudget};
+use crate::forecast::{
+    BillsSource, ForecastError, ForecastInput, ItemInput, LineSource, LongBudget, long_budgets,
+};
 use crate::money::Money;
 use crate::plan::CalendarMonth;
 
@@ -76,7 +78,7 @@ pub(in crate::forecast) fn read_from(
     month: CalendarMonth,
 ) -> Date {
     let Some(opening) = opening_of(forecast, one, month) else {
-        return one.period.from;
+        return shares_from(forecast, one, month);
     };
     let Some(parts) = &opening.worked_out else {
         return opening.month.first_day();
@@ -86,16 +88,76 @@ pub(in crate::forecast) fn read_from(
     first.fold(one.period.from, Date::min)
 }
 
+/// The first day of `one`, which has no opening, or of those of its category whose openings held
+/// something of its period: what they had spent before it leaves them less room for the rest.
+fn shares_from(forecast: &ForecastInput, one: &LongBudget, month: CalendarMonth) -> Date {
+    if forecast.bills == BillsSource::OldRule {
+        return one.period.from;
+    }
+    let key = (one.category, one.amount.currency);
+    let others = forecast.openings.iter().filter_map(|opening| {
+        let parts = opening.worked_out.as_ref()?;
+        let is_shared = (parts.category, opening.left.currency) == key
+            && opening.month <= month
+            && one.period.from < opening.month.first_day();
+        is_shared.then(|| parts.first_day())
+    });
+    others.fold(one.period.from, Date::min)
+}
+
+/// The budgets of `shared` with the periods that count the months before their openings now, given
+/// those `asked` for: one that begins earlier than it did then, or, where it begins later, one that
+/// the plan of those months has too, `items` being theirs. One that a new schedule ended had its
+/// share of them, and stays as it was written.
+fn as_planned_now(
+    shared: &[Written],
+    asked: &[&LongBudget],
+    items: &[ItemInput],
+) -> Result<Vec<LongBudget>, ForecastError> {
+    let budgets = shared.iter().map(|written| {
+        let then = written.budget();
+        let of_item = asked.iter().find(|now| now.item == then.item);
+        let Some(now) = of_item.filter(|now| {
+            now.amount.currency == then.amount.currency
+                && now.period.from < then.period.until_exclusive
+        }) else {
+            return Ok(then);
+        };
+        let begins_later = now.period.from > then.period.from;
+        if begins_later {
+            let day_before = then.period.until_exclusive.yesterday();
+            let month_before = month_of(day_before.map_err(|_| ForecastError::OutOfRange)?)?;
+            let planned = long_budgets(items, month_before)?;
+            let is_of_then = now.category == then.category
+                && planned
+                    .iter()
+                    .any(|one| (one.item, one.dated) == (now.item, now.dated));
+            if !is_of_then {
+                return Ok(then);
+            }
+        }
+        if now.period.from == then.period.from {
+            return Ok(then);
+        }
+        Ok(LongBudget {
+            dated: now.dated,
+            period: now.period,
+            ..then
+        })
+    });
+    budgets.collect()
+}
+
 /// How much of the budget `one` was spent when the month of `opening`, its own, began: what the
-/// opening says, with what became of its months since, which `stored` says, and with those in front
-/// when its period begins earlier now than it did then. `items` are those of the months.
+/// opening says, with what became of its months since, which `stored` says, and with what its period
+/// and those of the others `asked` for count of them now. `items` are those of the months.
 ///
 /// # Errors
 /// As [`BudgetOpening::used`], and [`ForecastError::OutOfRange`] when a period is past the calendar's
 /// end.
 pub(in crate::forecast) fn used_by_now(
     forecast: &ForecastInput,
-    (opening, one): (&BudgetOpening, &LongBudget),
+    (opening, one, asked): (&BudgetOpening, &LongBudget, &[LongBudget]),
     items: &[ItemInput],
     stored: &StoredMonths,
 ) -> Result<i128, ForecastError> {
@@ -112,7 +174,12 @@ pub(in crate::forecast) fn used_by_now(
 
     let key = (parts.category, opening.left.currency);
     let counts_there_still = key == (one.category, one.amount.currency);
-    let first = month_of(one.period.from.min(longest.first_day()))?;
+    let planned_then: Vec<LongBudget> = shared.iter().map(Written::budget).collect();
+    // `one` itself may be of a period that is over by the month asked for.
+    let asked: Vec<&LongBudget> = std::iter::once(one).chain(asked).collect();
+    let planned_now = as_planned_now(&shared, &asked, items)?;
+    let starts = planned_now.iter().map(|budget| budget.period.from);
+    let first = month_of(starts.fold(longest.first_day(), Date::min))?;
     let mut now: BTreeMap<CalendarMonth, i128> = BTreeMap::new();
     let mut month = first;
     while month < opening.month {
@@ -137,18 +204,10 @@ pub(in crate::forecast) fn used_by_now(
             _ => {}
         }
     }
-    if now == then && one.period.from >= parts.first_day() {
+    if now == then && planned_now == planned_then {
         return Ok(used);
     }
 
-    let planned_then: Vec<LongBudget> = shared.iter().map(Written::budget).collect();
-    let mut planned_now = planned_then.clone();
-    for budget in &mut planned_now {
-        if budget.item == one.item && one.period.from < budget.period.from {
-            budget.dated = one.dated;
-            budget.period = one.period;
-        }
-    }
     let share = |budgets: &[LongBudget], left: &BTreeMap<CalendarMonth, i128>| {
         let spent = shared_until(items, budgets, (first, opening.month), left)?;
         Ok(spent.get(&one.item).copied().unwrap_or_default())

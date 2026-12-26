@@ -11,7 +11,7 @@ use jiff::civil::Date;
 
 use super::period::{LongBudget, is_long_budget, long_budgets, skips_a_month};
 use crate::forecast::months::MonthsRecord;
-use crate::forecast::openings::{counts_from, opening_of, since};
+use crate::forecast::openings::{opening_of, since};
 use crate::forecast::reduction::{
     Occurrence, PoolKey, is_stored_budget, occurrences, pool_key, spend_on_budgets,
 };
@@ -124,7 +124,7 @@ fn open(
     for one in others.iter().chain(asked) {
         let opening = opening_of(forecast, one, month);
         if let Some(opening) = opening.filter(|opening| opening.month == month) {
-            let used = since::used_by_now(forecast, (opening, one), items, stored)?;
+            let used = since::used_by_now(forecast, (opening, one, asked), items, stored)?;
             spent.insert(period_id(one), used);
         }
     }
@@ -143,17 +143,17 @@ pub(in crate::forecast) fn long_budgets_used(
     record: Option<&MonthsRecord>,
 ) -> Result<BTreeMap<PlannedItemId, i128>, ForecastError> {
     let month_of = |day| CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange);
-    let starts = asked.iter().map(|one| counts_from(forecast, one, read_in));
+    // One without an opening shares its months with those that have one, from their first: 300 that
+    // September spent on the trees leave them no room for October's, which are then the garden's.
+    let starts = asked
+        .iter()
+        .map(|one| since::read_from(forecast, one, read_in));
     let Some(first_day) = starts.min() else {
         return Ok(BTreeMap::new());
     };
     let mut in_month = month_of(first_day)?;
-    let mut read_from = in_month;
-    for one in asked {
-        read_from = read_from.min(month_of(since::read_from(forecast, one, read_in))?);
-    }
     let record = record
-        .filter(|record| record.covers(read_from, month))
+        .filter(|record| record.covers(in_month, month))
         .ok_or(ForecastError::IncompleteInput)?;
     let stored = left_by_stored_bills(forecast, record)?;
     let on_budgets = |month, key| match &stored {

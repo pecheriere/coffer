@@ -166,10 +166,10 @@ fn what_the_emergency_fund_covered_before_the_opening_stays_covered() {
     }
 }
 
-/// A purchase of October that may be there twice changes nothing of a budget that goes on from its
-/// opening, so only November's is said. One without an opening still counts October's.
+/// Merging a purchase of October that the opening held changes what is left, so it is said beside
+/// November's. An opening that doesn't say what it held stays what it is, and only November's is.
 #[test]
-fn a_possible_duplicate_from_before_the_opening_is_not_said() {
+fn a_possible_duplicate_from_before_the_opening_is_said_where_it_counts() {
     let category = CategoryId::new();
     let garden = garden(category);
     let mut world = World::on(AS_OF, &[&garden]);
@@ -187,5 +187,7 @@ fn a_possible_duplicate_from_before_the_opening_is_not_said() {
     };
     assert_eq!(count(&world.said()), Some(2));
     world.open_from(&garden, [1_000, 0, 950]);
+    assert_eq!(count(&world.said()), Some(2));
+    world.openings[0].worked_out = None;
     assert_eq!(count(&world.said()), Some(1));
 }

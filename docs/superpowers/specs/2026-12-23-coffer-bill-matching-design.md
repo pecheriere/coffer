@@ -775,7 +775,7 @@ part of `months.rs`, about 1,000 lines. An estimate of what is added, without te
   **How a row is read.** A period begun before the row's month goes on from the row. From that month on it counts what its category spent
   beside the stored bills, and the covers of that month and later ones. No older cover is read for it, but for what the
   emergency fund covered: that moved no money, so the row doesn't hold it, and it still says which overspend is covered. An older possible
-  duplicate is said only if the row didn't hold it.
+  duplicate of the budget's period is said, held by the row or not: merging it changes what is left.
   **Each older purchase counts once, as what it is now.** With the row, `budget_opening_purchases` keeps each purchase it was worked out
   from: its month, what it spent in the category by itself, and what it left to budgets past what bills took. One that still has that
   month, category and amount counts as it did then. One that is another now, or gone, takes off what it counted, and
@@ -783,8 +783,13 @@ part of `months.rs`, about 1,000 lines. An estimate of what is added, without te
   row held a purchase of 80 has 920 left. The 80 become 800: 200. They are deleted, filed elsewhere or marked as a transfer: 1,000. The bank lists them
   again under a new id, or moves them to the row's month: 920. Two of 80 were held and are merged: 920, and 840 once they are taken apart again.
   A word on which bill such a purchase paid changes nothing for the months before the row: there the old rule's word stands.
+  One exception: a held purchase that its bank moves to the row's month or later, when the budget is planned in another category by then, stays
+  as the row held it, 920. It was spent on that budget, and a later change of plan never changes what was.
   A period that begins earlier now than the row's reads the row and adds what the months in front spent. One that begins later than the row's, but
-  before the row's month, doesn't read it and counts from its own first day.
+  before the row's month, doesn't read it and counts from its own first day. Another budget of the category then has what the first no longer
+  counts, and no longer what the first counts now: a garden of 1,000 a year had spent September's 300 and October's 200, and trees of 300 a
+  year came after it. As a quarter from October the garden has 800 left, and the trees none. A budget without a row shares those months with the
+  others from their first day, so that it has what they had no room for. A period that a new schedule ended keeps what it had spent.
   **What a row says.** Beside what was left it holds what that was worked out from (migration 0073): the budget's amount in that month as
   the row was written, and what covers had moved to it by then, below 0 when it had lent more. Spent before is the amount and the covers
   less what was left. A garden of 1,000 a quarter spent 200 and lent 100 in October: the row says 700 left, 1,000 and -100. With 50 spent

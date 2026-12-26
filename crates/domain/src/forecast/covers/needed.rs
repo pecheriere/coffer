@@ -16,38 +16,38 @@
 
 use std::collections::BTreeMap;
 
-use jiff::civil::Date;
-
 use super::{CoverInput, CoverMoves, Figures, Moves, as_last_month_left, month_of};
 use crate::forecast::buckets::{long_budgets, long_budgets_spent};
 use crate::forecast::reduction::{Reduction, all_items, is_stored_budget};
-use crate::forecast::{Caution, ForecastError, ForecastInput, ItemInput, LineSource, money};
+use crate::forecast::{
+    Caution, ForecastError, ForecastInput, LineSource, long_budgets_read_from, money,
+};
 use crate::plan::{CalendarMonth, CoverSource};
 
-/// The first month [`ForecastInput::cover_months`] must hold for a forecast from `as_of`: where the
-/// first period of a budget that repeats less often than monthly starts, when a cover of this month
-/// gave to one. `None` when no cover did, or in another month than today's.
+/// The first month [`ForecastInput::cover_months`] must hold for the forecast of `input`: the one that
+/// [`long_budgets_read_from`] says, when a cover of this month gave to a budget that repeats less
+/// often than monthly. `None` when no cover did, or in another month than today's. Of `input` it
+/// reads the days, the items, the covers and what bills and openings it has.
 ///
 /// # Errors
 /// [`ForecastError::OutOfRange`] when a day has no calendar month, or a period runs past the
 /// calendar's end.
-pub fn covers_read_from(
-    items: &[ItemInput],
-    covers: &[CoverInput],
-    as_of: Date,
-    today: Date,
-) -> Result<Option<CalendarMonth>, ForecastError> {
-    let month = month_of(as_of)?;
-    if month != month_of(today)? {
+pub fn covers_read_from(input: &ForecastInput) -> Result<Option<CalendarMonth>, ForecastError> {
+    let month = month_of(input.as_of)?;
+    if month != month_of(input.today)? {
         return Ok(None);
     }
-    let long = long_budgets(items, month)?;
-    let is_read = covers
-        .iter()
-        .filter(|cover| cover.month == month && cover.from != CoverSource::EmergencyFund)
-        .any(|cover| long.iter().any(|one| one.item == cover.to));
-    let first = long.iter().map(|one| one.period.from).min();
-    first.filter(|_| is_read).map(month_of).transpose()
+    let long = long_budgets(&input.items, month)?;
+    let mut covers = input.covers.iter();
+    let is_read = covers.any(|cover| {
+        cover.month == month
+            && cover.from != CoverSource::EmergencyFund
+            && long.iter().any(|one| one.item == cover.to)
+    });
+    if !is_read {
+        return Ok(None);
+    }
+    long_budgets_read_from(input, month)
 }
 
 /// What to say of the covers of `input.as_of`'s month with a part nothing needs, in the order they
@@ -66,7 +66,7 @@ pub(in crate::forecast) fn not_needed(
     if covers.given.is_empty() {
         return Ok(Vec::new());
     }
-    let from = covers_read_from(&input.items, &input.covers, input.as_of, input.today)?;
+    let from = covers_read_from(input)?;
     let (long_spent, last_month) = if from.is_some() {
         let months = input.cover_months.as_ref();
         (

@@ -6,6 +6,9 @@ use super::super::NOV_12;
 use super::*;
 use crate::forecast::BillsSource;
 
+mod followed;
+mod shared;
+
 const SEP_10: Date = date(2026, 9, 10);
 const SEP_30: Date = date(2026, 9, 30);
 const OCT_31: Date = date(2026, 10, 31);
@@ -303,8 +306,8 @@ fn a_late_purchase_from_before_the_period_is_not_its_own() {
     }
 }
 
-/// A late purchase that may be one of October's again changes what is left, so it is said, and the
-/// one that the opening held isn't.
+/// A late purchase may be one of October's again. Merging the two changes what is left, so both are
+/// said, the one that the opening held too.
 #[test]
 fn a_late_possible_duplicate_is_said() {
     let category = CategoryId::new();
@@ -318,7 +321,7 @@ fn a_late_possible_duplicate_is_said() {
     }
     let said = world.said();
     assert_eq!(said.figures(&garden), [1_000, 160, 840, 0]);
-    let count = Caution::PossibleDuplicates { count: 1 };
+    let count = Caution::PossibleDuplicates { count: 2 };
     assert!(said.buckets.cautions.contains(&count));
 }
 
