@@ -168,6 +168,9 @@ impl Matcher {
             ?error,
             "matching payments with bills failed; trying again later"
         );
+        if let Ok((day, _)) = self.today(tx, now).await {
+            LeftOut::note(tx, day).await;
+        }
         if error.is_database_fault() {
             // That says nothing of any item. All stays noted as it was.
             return Ok(());
@@ -367,7 +370,7 @@ impl Household {
         }
         may.extend(judged.iter().map(|link| link.transaction));
         let left_out = LeftOut::read(tx, self.day).await?;
-        may.extend(left_out.payments_back());
+        may.extend(left_out.payments_back(&self.bills));
         if may.is_empty() {
             let repriced = self.reprice_open_bills(tx, touched, &judged);
             return Ok(!repriced.await?);

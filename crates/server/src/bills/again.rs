@@ -44,9 +44,25 @@ impl LeftOut {
         Ok(found)
     }
 
-    /// The payments that count again.
-    pub(super) fn payments_back(&self) -> impl Iterator<Item = TransactionId> {
-        self.back.iter().map(|(transaction, _)| *transaction)
+    /// Notes those that are left out now, as the matching that would have done so failed and was taken
+    /// back. Else nobody would know, once it can be done, that one that counts again didn't meanwhile.
+    pub(super) async fn note(tx: &mut StoreTx, day: Date) {
+        if let Err(error) = Self::read(tx, day).await {
+            tracing::error!(
+                ?error,
+                "which payments count for nothing for now isn't noted"
+            );
+        }
+    }
+
+    /// The payments that count again and whose bill is one of `bills`. Any other link waits until its
+    /// bill has a date again: asked about before, it would have every write read all payments.
+    pub(super) fn payments_back(
+        &self,
+        bills: &BTreeSet<BillId>,
+    ) -> impl Iterator<Item = TransactionId> {
+        let back = self.back.iter().filter(|(_, bill)| bills.contains(bill));
+        back.map(|(transaction, _)| *transaction)
     }
 }
 
