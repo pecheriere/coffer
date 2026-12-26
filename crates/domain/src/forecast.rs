@@ -67,7 +67,8 @@ pub use projection::{
     CashProjection, CurrencyProjection, LowPoint, LowPointCause, PROJECTION_MONTHS, ProjectedDay,
     compute_cash_projection,
 };
-pub use stored_bills::{BesideStoredBills, GoalPayment, stored_bills};
+pub use stored_bills::{BesideStoredBills, GoalPayment, closed_month_bills, stored_bills};
+pub use stored_months::taken_by_bills_beside;
 pub use types::{
     AccountInput, AccountLine, BalanceInput, BillClosedByWord, Blocker, CategorySpent, Caution,
     CurrencyTotals, FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError,

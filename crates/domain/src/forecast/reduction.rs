@@ -40,11 +40,12 @@ use super::buckets::is_long_budget;
 use super::covers::{CoverMoves, Moves, give_back};
 use super::months::MonthsRecord;
 use super::old_rule::budgets_of;
+use super::stored_months::{enter_history, left_by_stored_bills};
 use super::types::{
     BillsSource, Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment,
 };
 use super::{income_arrived, money, not_shown, old_rule};
-use crate::bills::{self, BillState, Bills, NotShown};
+use crate::bills::{self, BeforeHistory, BillState, Bills, NotShown};
 use crate::ids::CategoryId;
 use crate::money::{Currency, Money};
 use crate::plan::{CalendarMonth, PlanDirection, PlanSchedule, PlanSpending};
@@ -71,6 +72,8 @@ pub(super) struct ItemAdjustment {
     pub(super) last_bill_on: Option<Date>,
     /// The day from which its item is owed, where [`Bills`] says one: a date before it is no bill.
     pub(super) owed_from: Option<Date>,
+    /// Its dates of a month that is over from before that day, in its item's currency.
+    pub(super) history: Vec<BeforeHistory>,
     /// Its dates whose bills keep another currency, in order: a [`KeptItem`] has them.
     elsewhere: Vec<Date>,
     /// Those of them that a person settled.
@@ -286,6 +289,14 @@ pub(super) fn reduce_with(
     };
 
     let (mut by_item, kept) = with_bills(input, &answers);
+    let (stored, history) = match closed {
+        Some(record) => (
+            left_by_stored_bills(input, record)?,
+            enter_history(input, &answers, in_month, &mut by_item)?,
+        ),
+        None => (None, Vec::new()),
+    };
+    let refund_cautions = refund_cautions.into_iter().chain(history);
     give_back(input, in_month, &kept, &mut by_item)?;
     let Outcome {
         not_seen,
@@ -311,7 +322,11 @@ pub(super) fn reduce_with(
     let taken = |key| answers.taken().of(budgets_of(in_month, key));
     let left_to_budgets: BTreeMap<PoolKey, i128> = spent
         .iter()
-        .map(|(&key, &spent)| (key, spent - taken(key).in_the_forecast))
+        .map(|(&key, &spent)| {
+            // The budgets that add months up read the same of a month that is over.
+            let left = stored.as_ref().map(|months| months.left_in(in_month, key));
+            (key, left.unwrap_or(spent - taken(key).in_the_forecast))
+        })
         .collect();
     let assumed = spent
         .keys()

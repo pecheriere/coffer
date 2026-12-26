@@ -20,6 +20,7 @@ use crate::ids::{CategoryId, TransactionId};
 use crate::money::Money;
 use crate::plan::{MonthSpan, PlanTier};
 
+mod closed_months;
 mod drawn;
 mod goals;
 mod lends;

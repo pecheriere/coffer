@@ -21,6 +21,7 @@
 //!   A lend that moves no money, as its target is gone, has to be left out by the caller: the
 //!   forecast takes such a one back, and the list of bills doesn't.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -28,9 +29,12 @@ use jiff::Span;
 use jiff::civil::Date;
 
 use super::bill_matching::payments_read_from;
+use super::months::MonthsRecord;
 use super::not_shown;
 use super::reduction::is_bill;
-use super::types::{BillsSource, ForecastError, ForecastInput, ItemInput, LineSource};
+use super::types::{
+    BillsSource, ForecastError, ForecastInput, ItemInput, LineSource, SpentTransaction,
+};
 use crate::bills::{
     Bill, BillId, BillItem, Bills, BillsInput, DueDate, HELD_DAYS, SAME_AMOUNT_DAYS,
     TakenFromBudgets, TakenOfPayment, closed_bills,
@@ -63,6 +67,10 @@ pub struct BesideStoredBills {
     /// account, on the accounts that its `newer_spending` counts. What bills took of them is kept
     /// until a balance shows it gone. One left out makes free money too high, and nobody says so.
     pub not_shown: BTreeSet<TransactionId>,
+    /// The record of the closed months that the answer adds up. What those spent is read from it, with
+    /// the refunds in them, and the forecast's own spending is only for the month that it is in.
+    /// `None` where no closed month is read.
+    pub months: Option<MonthsRecord>,
 }
 
 /// `input` with its bills, at its `as_of`, from what is `stored` of them on its `day`, today, and
@@ -78,9 +86,38 @@ pub struct BesideStoredBills {
 pub fn stored_bills(
     stored: BillsInput,
     beside: &BesideStoredBills,
-    mut input: ForecastInput,
+    input: ForecastInput,
 ) -> Result<ForecastInput, ForecastError> {
-    let bills = read(stored, beside, &input)?;
+    with_bills(stored, beside, input, false)
+}
+
+/// As [`stored_bills`], for the buckets of a month that is over, whose last day is `input.as_of`. What
+/// a date of that month was paid is its own whenever the payment posted, so payments count through
+/// today: October's rent that was paid on 5 November is paid. The dates that the plan has in that
+/// month from before their item was owed are history.
+///
+/// # Errors
+/// As [`stored_bills`], and [`ForecastError::IncompleteInput`] when `input.as_of` isn't the last day of
+/// a month that is over, or without the [months](BesideStoredBills::months).
+pub fn closed_month_bills(
+    stored: BillsInput,
+    beside: &BesideStoredBills,
+    input: ForecastInput,
+) -> Result<ForecastInput, ForecastError> {
+    let is_over = input.as_of == input.as_of.last_of_month() && input.as_of < stored.day;
+    if !is_over || beside.months.is_none() {
+        return Err(ForecastError::IncompleteInput);
+    }
+    with_bills(stored, beside, input, true)
+}
+
+fn with_bills(
+    stored: BillsInput,
+    beside: &BesideStoredBills,
+    mut input: ForecastInput,
+    is_over: bool,
+) -> Result<ForecastInput, ForecastError> {
+    let bills = read(stored, beside, &input, is_over)?;
     goals::lower(
         &mut input.items,
         bills.taken().goals(),
@@ -94,6 +131,7 @@ fn read(
     mut stored: BillsInput,
     beside: &BesideStoredBills,
     input: &ForecastInput,
+    is_over: bool,
 ) -> Result<Bills, ForecastError> {
     let mut plan: BTreeMap<PlannedItemId, Vec<&ItemInput>> = BTreeMap::new();
     for item in &input.items {
@@ -138,19 +176,27 @@ fn read(
     for item in &mut stored.items {
         if let Some(spans) = plan.get(&item.item) {
             read.plan(item, spans);
+            if is_over {
+                let paused = beside.paused.get(&item.item);
+                add_history(item, spans, paused.map_or(&[], Vec::as_slice), input.as_of);
+            }
         }
     }
     stored.links.retain_mut(|link| read.follow(&mut link.bill));
     let answers = &mut stored.answers;
     answers.retain_mut(|answer| read.follow(&mut answer.bill));
     stored.lent.retain_mut(|one| read.follow(&mut one.bill));
-    stored.day = input.as_of;
+    if !is_over {
+        stored.day = input.as_of;
+    }
     let bills = Bills::new(&stored);
 
     let is_lost = |bill: &Bill| {
         let mut spans = plan.get(&bill.id.item).into_iter().flatten();
         let is_needed = bill.is_held && bill.left_minor > 0;
-        is_needed && !spans.any(|item| item.in_force.contains(bill.id.on))
+        // A month that is over doesn't say what a later bill needs.
+        let is_read = !is_over || bill.id.on <= input.as_of;
+        is_needed && is_read && !spans.any(|item| item.in_force.contains(bill.id.on))
     };
     if bills.iter().any(is_lost) {
         return Err(ForecastError::IncompleteInput);
@@ -159,20 +205,26 @@ fn read(
     if !goals::are_whole(&input.items, of_goals, payments) {
         return Err(ForecastError::IncompleteInput);
     }
-    let all = goals::with_not_shown(payments, &stored.payments, &beside.not_shown);
+    // No money is kept in a month that is over.
+    let nothing = BTreeSet::new();
+    let not_shown = if is_over { &nothing } else { &beside.not_shown };
+    let all = goals::with_not_shown(payments, &stored.payments, not_shown);
     let taken_of_all = goals::within(of_goals, &all);
     let goals = OfGoals {
         payments: &all,
         taken: &taken_of_all,
     };
     let mut of_goals = goals::within(of_goals, payments);
-    let refunds = Refunds::read(&bills, &stored.links, input, &goals);
+    let spent = Spent::read(input, beside.months.as_ref(), is_over);
+    let mut refunds = Refunds::read(&bills, &stored.links, &spent.input, &goals);
+    let old = spent.before(payments_read_from(input.as_of));
+    refunds.beside.retain(|one| !old.contains(&one.transaction));
     of_goals.extend(refunds.kept_off_goals);
-    let mut taken = taken(&bills, input);
+    let mut taken = taken(&bills, &spent);
     taken.extend(refunds.kept_off);
     taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
     let taken = TakenFromBudgets::of_payments(taken, of_goals);
-    let not_shown = not_shown::taken_by_bills(&stored, &bills, &beside.not_shown);
+    let not_shown = not_shown::taken_by_bills(&stored, &bills, not_shown);
     let mut each = not_shown.iter();
     if !each.all(|one| not_shown::has_home(&input.items, one)) {
         return Err(ForecastError::IncompleteInput);
@@ -305,20 +357,93 @@ fn days_beside(span: &ItemInput, day: Date) -> Vec<Date> {
     span.occurrences(day.first_of_month(), until)
 }
 
-/// What `bills` take of the spending of `input`: of each payment no more than `input` has of it in
-/// that category. Of a payment from before the days it reads, all that they take.
-fn taken(bills: &Bills, input: &ForecastInput) -> Vec<(TakenOfPayment, i128)> {
+/// Gives `item` the dates that the plan of `spans` has in the month of `last_day` from before it was
+/// owed, but for those that it was `paused` through. [`Bills`] says of them that they are history.
+fn add_history(item: &mut BillItem, spans: &[&ItemInput], paused: &[MonthSpan], last_day: Date) {
+    let until = last_day.tomorrow().unwrap_or(Date::MAX);
+    let until = until.min(item.owed_from);
+    let from = last_day.first_of_month();
+    if from >= until {
+        return;
+    }
+    let known: BTreeSet<Date> = item.dates.iter().map(DueDate::on).collect();
+    for span in spans.iter().filter(|span| is_bill(span)) {
+        let days = span.occurrences(from, until).into_iter();
+        let days = days
+            .filter(|on| !known.contains(on) && !paused.iter().any(|months| months.contains(*on)));
+        let due = days.filter_map(|on| DueDate::new(on, span.amount, span.category, false).ok());
+        item.dates.extend(due);
+    }
+    item.dates.sort_by_key(DueDate::on);
+}
+
+/// What an answer counts as spent, day by day.
+struct Spent<'a> {
+    /// The forecast's input, with the spending of closed months as their record has it.
+    input: Cow<'a, ForecastInput>,
+    /// The first and last day whose spending is the record's, if any is.
+    of_record: Option<(Date, Date)>,
+}
+
+impl<'a> Spent<'a> {
+    fn read(input: &'a ForecastInput, months: Option<&MonthsRecord>, is_over: bool) -> Self {
+        let last = if is_over {
+            Some(input.as_of)
+        } else {
+            input.as_of.first_of_month().yesterday().ok()
+        };
+        let days = months.zip(last).map(|(record, last)| {
+            let (first, read_through) = record.days_read(input.today);
+            (record, (first, read_through.min(last)))
+        });
+        let Some((record, of_record @ (first, last))) = days else {
+            return Self {
+                input: Cow::Borrowed(input),
+                of_record: None,
+            };
+        };
+        let is_of_record = |row: &&SpentTransaction| (first..=last).contains(&row.posted_on);
+        let closed = record.rows.iter().filter(is_of_record);
+        let others = input.spent_transactions.iter();
+        let others = others.filter(|row| !is_of_record(row));
+        Self {
+            input: Cow::Owned(ForecastInput {
+                spent_transactions: closed.chain(others).copied().collect(),
+                ..input.clone()
+            }),
+            of_record: Some(of_record),
+        }
+    }
+
+    /// Whether every transaction that counts on `day` is known.
+    fn knows(&self, day: Date) -> bool {
+        let as_of = self.input.as_of;
+        let of_record = self.of_record;
+        (payments_read_from(as_of)..=as_of).contains(&day)
+            || of_record.is_some_and(|(first, last)| (first..=last).contains(&day))
+    }
+
+    /// The transactions that the record alone has, from before `day`.
+    fn before(&self, day: Date) -> BTreeSet<TransactionId> {
+        let rows = self.input.spent_transactions.iter();
+        let old = rows.filter(|row| self.of_record.is_some() && row.posted_on < day);
+        old.map(|row| row.transaction).collect()
+    }
+}
+
+/// What `bills` take of what is `spent`: of each payment no more than that has of it in that
+/// category. Of a payment on a day that it doesn't know, all that they take.
+fn taken(bills: &Bills, known: &Spent<'_>) -> Vec<(TakenOfPayment, i128)> {
     let mut spent: BTreeMap<(TransactionId, CategoryId), i128> = BTreeMap::new();
-    for row in &input.spent_transactions {
+    for row in &known.input.spent_transactions {
         let spent = spent.entry((row.transaction, row.category)).or_default();
         *spent += i128::from(row.spent_minor);
     }
-    let read_from = payments_read_from(input.as_of);
     let taken = bills.taken().payments().iter().filter_map(|one| {
         let minor = i128::from(one.amount.minor_units);
         let within = match spent.get(&(one.transaction, one.category)) {
             Some(&spent) => minor.clamp(spent.min(0), spent.max(0)),
-            None if one.posted_on < read_from => minor,
+            None if !known.knows(one.posted_on) => minor,
             None => 0,
         };
         let mut taken = *one;

@@ -289,6 +289,11 @@ impl MonthsRecord {
         self.from <= from && through <= self.through
     }
 
+    /// The first and last day whose transactions it holds, `today` being the day it was made.
+    pub(super) fn days_read(&self, today: Date) -> (Date, Date) {
+        months_read(self.from, self.through, today)
+    }
+
     /// What `month`'s bills leave to the budgets of `key`.
     pub(super) fn on_budgets(&self, month: CalendarMonth, key: PoolKey) -> i128 {
         let spent = self.spent.get(&(month, key)).copied().unwrap_or_default();

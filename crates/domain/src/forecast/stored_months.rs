@@ -11,10 +11,14 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 
 use super::old_rule::budgets_of;
-use super::reduction::{PoolKey, spent_by_pool};
-use super::{BillsSource, ForecastError, ForecastInput, MonthsRecord, SpentTransaction};
-use crate::bills::Bills;
+use super::reduction::{ItemAdjustment, PoolKey, is_bill, spent_by_pool};
+use super::{
+    BillsSource, Caution, ForecastError, ForecastInput, ItemBeforeHistory, LineSource,
+    MonthsRecord, SpentTransaction, TakenByBills, money,
+};
+use crate::bills::{BeforeHistory, Bills};
 use crate::ids::{CategoryId, TransactionId};
+use crate::money::Currency;
 use crate::plan::CalendarMonth;
 
 /// What the months and their purchases left to the budgets of each category and currency.
@@ -77,6 +81,111 @@ pub(super) fn left_by_stored_bills(
         }
     }
     Ok(Some(StoredMonths { left, purchases }))
+}
+
+/// What bills take from the spending of each month of `record`, by the bills of `input`: those handed
+/// in, for which it is what a month spent less what it left to budgets, or by the old rule those of the
+/// record. `input` is at the household's today.
+///
+/// # Errors
+/// [`ForecastError::OutOfRange`] when a day has no calendar month or a total does not fit in `i64`.
+pub fn taken_by_bills_beside(
+    input: &ForecastInput,
+    record: &MonthsRecord,
+) -> Result<Vec<TakenByBills>, ForecastError> {
+    let stored = left_by_stored_bills(input, record)?;
+    let (BillsSource::HandedIn(bills), Some(stored)) = (&input.bills, stored) else {
+        return record.taken_by_bills();
+    };
+    let last = month_of(input.as_of)?;
+    let is_running = last == month_of(input.today)?;
+    let mut taken: BTreeMap<(CalendarMonth, PoolKey), i128> = BTreeMap::new();
+    for ((_, key), known) in &stored.purchases {
+        if !is_running || known.month < last {
+            *taken.entry((known.month, *key)).or_default() += known.spent - known.left;
+        }
+    }
+    if is_running {
+        let of_last = bills.taken().iter().filter(|(of, _)| of.month == last);
+        taken.extend(of_last.map(|(of, one)| {
+            let key = (of.category, of.currency);
+            ((last, key), one.in_the_months)
+        }));
+    }
+    taken
+        .into_iter()
+        .filter(|&((month, _), minor)| minor != 0 && record.covers(month, month))
+        .map(|((month, (category, currency)), minor)| {
+            Ok(TakenByBills {
+                month,
+                category,
+                amount: money(minor, currency)?,
+            })
+        })
+        .collect()
+}
+
+/// Enters the dates of `month`, one that is over, from before their items were owed, and says them,
+/// once for each currency: nobody knows whether they were paid, so they have nothing left. By today's
+/// rules, which keep no such day, there is nothing to enter.
+///
+/// # Errors
+/// [`ForecastError::OutOfRange`] when a total does not fit in `i64`.
+pub(super) fn enter_history(
+    input: &ForecastInput,
+    bills: &Bills,
+    month: CalendarMonth,
+    by_item: &mut [ItemAdjustment],
+) -> Result<Vec<Caution>, ForecastError> {
+    let of_month = bills.before_history().iter();
+    let of_month: Vec<&BeforeHistory> = of_month
+        .filter(|one| CalendarMonth::of(one.bill.on) == Ok(month))
+        .collect();
+    let mut by_currency: BTreeMap<Currency, Vec<ItemBeforeHistory>> = BTreeMap::new();
+    for (item, adjustment) in input.items.iter().zip(by_item) {
+        let LineSource::PlannedItem { id } = item.source else {
+            continue;
+        };
+        let Some(owed_from) = bills.owed_from(id).filter(|_| is_bill(item)) else {
+            continue;
+        };
+        let dates = item.occurrences_in(month);
+        let its_own = of_month.iter().copied();
+        let its_own = its_own.filter(|one| one.bill.item == id && dates.contains(&one.bill.on));
+        let mut amounts: BTreeMap<Currency, (u32, i128)> = BTreeMap::new();
+        for one in its_own {
+            let (occurrences, minor) = amounts.entry(one.amount.currency).or_default();
+            *occurrences = occurrences.saturating_add(1);
+            *minor += i128::from(one.amount.minor_units);
+            if one.amount.currency == item.amount.currency {
+                adjustment.history.push(*one);
+            }
+        }
+        for (currency, (occurrences, minor)) in amounts {
+            by_currency
+                .entry(currency)
+                .or_default()
+                .push(ItemBeforeHistory {
+                    item: item.source,
+                    owed_from,
+                    occurrences,
+                    amount: money(minor, currency)?,
+                });
+        }
+    }
+    let cautions = by_currency.into_iter().map(|(currency, items)| {
+        let minor = items.iter().map(|one| i128::from(one.amount.minor_units));
+        Ok(Caution::BillHistoryMissing {
+            starts_on: input.earliest_transaction,
+            currency,
+            occurrences: items
+                .iter()
+                .fold(0, |sum, one| one.occurrences.saturating_add(sum)),
+            amount: money(minor.sum(), currency)?,
+            items,
+        })
+    });
+    cautions.collect()
 }
 
 /// The transactions of `rows` in each category, with what `bills` leave of them.

@@ -44,8 +44,11 @@ use crate::plan::{
 use crate::transactions::CategoryKind;
 use crate::transfer_rate::{CrossCurrencyLink, mismatches};
 
+mod by_date;
 mod rollover;
 
+pub use by_date::BillsByDate;
+use by_date::{Dated, dated};
 use rollover::{paid_by_month, rollover_rows};
 
 /// Everything one report reads, gathered by the caller at one moment.
@@ -372,6 +375,31 @@ pub fn report_window(
 /// Returns [`ForecastError::OutOfRange`] when a total does not fit in `i64`, or a month
 /// leaves the calendar.
 pub fn plan_vs_actual(input: &PlanReportInput) -> Result<PlanReport, ForecastError> {
+    report(input, None)
+}
+
+/// As [`plan_vs_actual`], with `bills` handed in: what a bill's date planned, was paid and was settled
+/// as is in the month of that date, whenever its payment posted, in the category that is filed in.
+/// `input.bills_paid` is what [`taken_by_bills_beside`](crate::forecast::taken_by_bills_beside) says of
+/// the same bills, by the month each payment posted in.
+///
+/// # Errors
+/// As [`plan_vs_actual`].
+pub fn plan_vs_actual_by_date(
+    input: &PlanReportInput,
+    bills: &BillsByDate,
+) -> Result<PlanReport, ForecastError> {
+    let input = bills.moved(input);
+    Ok(PlanReport {
+        settled: bills.settled_rows(&input)?,
+        ..report(&input, Some(bills))?
+    })
+}
+
+fn report(
+    input: &PlanReportInput,
+    bills: Option<&BillsByDate>,
+) -> Result<PlanReport, ForecastError> {
     let today_month = CalendarMonth::of(input.today).map_err(|_| ForecastError::OutOfRange)?;
     let average_months = usize::from(input.average_months.max(1));
     let (start, _) = report_window(input.from, input.months, input.average_months)?;
@@ -383,7 +411,7 @@ pub fn plan_vs_actual(input: &PlanReportInput) -> Result<PlanReport, ForecastErr
     }
     let reported = &all_months[average_months - 1..];
 
-    let planned = planned_by_month(input, reported, today_month);
+    let planned = planned_by_month(input, bills, reported, today_month);
     let actuals = actuals_by_month(&input.actuals);
     let mut rows = Vec::new();
     let pairs: BTreeSet<Pair> = planned
@@ -521,6 +549,7 @@ struct Happened {
 
 fn planned_by_month(
     input: &PlanReportInput,
+    bills: Option<&BillsByDate>,
     reported: &[CalendarMonth],
     today_month: CalendarMonth,
 ) -> BTreeMap<Key, Planned> {
@@ -530,15 +559,20 @@ fn planned_by_month(
             let values = item
                 .versions
                 .in_force(item.schedules.in_force(month).read_in(month, today_month));
-            let amount = i128::from(values.amount.minor_units);
             let is_budget = values.spending == Some(PlanSpending::Budget);
-            let is_settled = item.settled.contains_key(&month);
-            for _ in item.schedules.occurrences_in(month) {
+            let dates = item.schedules.occurrences_in(month).into_iter();
+            for one in dates.filter_map(|on| dated(bills, item, values, (month, on))) {
+                let Dated {
+                    amount,
+                    category,
+                    settled,
+                } = one;
                 let entry = planned
-                    .entry((month, values.category, values.amount.currency))
+                    .entry((month, category, amount.currency))
                     .or_default();
+                let amount = i128::from(amount.minor_units);
                 entry.total += amount;
-                if is_settled {
+                if settled.is_some() {
                     entry.settled += amount;
                 }
                 if is_budget {
