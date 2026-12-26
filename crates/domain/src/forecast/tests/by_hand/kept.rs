@@ -328,11 +328,22 @@ fn a_date_before_an_item_is_owed_owes_nothing_though_it_has_no_bill_left() {
     });
     assert_eq!(bills.iter().count(), 0);
 
-    let buckets = october(items, Vec::new(), Some(bills)).buckets;
-    let figures = buckets
-        .iter()
-        .map(|bucket| [bucket.planned, bucket.spent, bucket.left, bucket.over]);
-    assert_eq!(figures.collect::<Vec<_>>(), [[usd(0); 4]; 2]);
+    // It shows the 100 that the plan says, as plan versus actual does, and not 0: nobody knows whether
+    // they were paid, which the caution says.
+    let october = october(items, Vec::new(), Some(bills));
+    let figures = october.buckets.iter();
+    let figures = figures.map(|bucket| [bucket.planned, bucket.spent, bucket.left, bucket.over]);
+    let of_each = [usd(100), usd(0), usd(0), usd(0)];
+    assert_eq!(figures.collect::<Vec<_>>(), [of_each; 2]);
+    let said = october.cautions.iter().filter_map(|one| match one {
+        Caution::BillHistoryMissing {
+            occurrences,
+            amount,
+            ..
+        } => Some((*occurrences, *amount)),
+        _ => None,
+    });
+    assert_eq!(said.collect::<Vec<_>>(), [(2, usd(200))]);
 }
 
 /// The gym was due and paid on a day of October, and is expected on an account that doesn't count.

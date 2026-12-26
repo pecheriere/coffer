@@ -166,11 +166,22 @@ pub(super) fn occurrences_paid<'a>(
 ) -> impl Iterator<Item = PaidOccurrence<'a>> {
     let dates = item.occurrences_in(month).into_iter();
     dates.filter_map(move |on| {
-        let cost = adjustment.cost_on(item, on)?;
+        let cost = adjustment.cost_on(item, on);
         let bill = adjustment.bill_on(on);
         let of_it = |minor_units| Money {
             minor_units,
-            ..cost
+            ..item.amount
+        };
+        let Some(cost) = cost else {
+            // Nobody knows whether one from before its item was owed was paid.
+            let mut history = adjustment.history.iter();
+            let before = history.find(|one| one.bill.on == on)?;
+            return Some(PaidOccurrence {
+                cost: before.amount,
+                spent: of_it(0),
+                left: of_it(0),
+                bill: None,
+            });
         };
         let (spent, left) = bill.map_or((of_it(0), cost), |bill| match bill.closed_by {
             Some(ClosedBy::SaidPaidAnotherWay | ClosedBy::PaidOutside) => (cost, of_it(0)),

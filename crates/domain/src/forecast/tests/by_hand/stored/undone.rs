@@ -1,4 +1,5 @@
-//! Which charge a refund undoes, looked up by [`after_refunds`], beside a plain walk past every charge.
+//! Which charge a refund undoes, looked up by [`Walk`] and, with it, by [`after_refunds`], beside a
+//! plain walk past every charge.
 
 use jiff::ToSpan;
 use jiff::civil::{Date, date};
@@ -6,10 +7,11 @@ use proptest::{collection, prop_assert_eq, proptest, sample};
 
 use crate::forecast::SpentTransaction;
 use crate::forecast::bill_matching::after_refunds;
+use crate::forecast::charges::{Row, Walk};
 use crate::forecast::tests::{eur, usd};
 use crate::ids::{CategoryId, TransactionId};
 
-/// What [`after_refunds`] answers.
+/// What [`after_refunds`] answers, with the refunds that undid a charge and which.
 #[derive(Debug, PartialEq, Eq)]
 struct Answer {
     left: Vec<i128>,
@@ -90,10 +92,23 @@ proptest! {
             |refund: &SpentTransaction| refund.posted_on.checked_sub(reach.days()).unwrap();
 
         let found = after_refunds(&rows, &order, reaches_from);
+        let of_order = order.iter().map(|&at| Row {
+            key: (rows[at].category, rows[at].currency),
+            on: rows[at].posted_on,
+            minor: i128::from(rows[at].spent_minor),
+        });
+        let mut walk = Walk::new(of_order.collect());
+        let mut undone = Vec::new();
+        for place in walk.refunds() {
+            if let Some((charge, minor)) = walk.undo(place, reaches_from(&rows[order[place]])) {
+                prop_assert_eq!(minor, i128::from(rows[order[charge]].spent_minor));
+                undone.push((order[place], order[charge]));
+            }
+        }
         let found = Answer {
             left: found.left,
             uncounted: found.uncounted,
-            undone: found.undone,
+            undone,
         };
         prop_assert_eq!(found, by_walk(&rows, &order, reaches_from));
     }

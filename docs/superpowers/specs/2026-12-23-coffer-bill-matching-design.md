@@ -535,6 +535,10 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
 - **Months.** A bill's plan, payments and overspend sit in the bucket of the month of its date, whenever it was
   paid. What a payment paid is in no budget's spending. An open bill of an earlier month that is still held is also
   in this month's needs, on a line that names its month.
+- **A month that is over** counts payments through today for its bills: October's rent of 1,000 that was paid on 5 November is spent in
+  October, and November's budgets are untouched. Plan versus actual moves such a payment to October too, in the category it is filed in, so that
+  over all months each payment counts once. What came back stays in the month it came in. Of four weekly bills of 80 with one skipped, 80 are settled.
+  A date from before its item was owed has nothing left, and `bill_history_missing` says it.
 - **A bill comes before a goal.** What is linked to a bill was not spent on a goal, though the payment is filed to one, however
   long ago. It is taken from the payment's parts that no goal has, those in the bill's category first, and from parts of goals
   only after all of them. 100 are set aside for a roof, and one payment of 100 filed to it paid a repair of 100: of the 900 left
@@ -555,6 +559,16 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
   of a budget of 500 there are 300 left. The rent stays paid, and the refund is said. While a bill of the charge is open, the
   budgets get the refund, so that the need doesn't fall with it.
+  A later refund never changes how an earlier one is read: what a month said stays said. Refunds are read by day, those of goals and of
+  budgets together, and on one day those of goals first. Each sees what bills took less what the refunds before it undid, so that no charge
+  comes back twice. A repair of 300 was paid with the roof's money. In September 75 came back in groceries, and in October 180 to the roof:
+  neither gets any of it, and September's groceries say the same ever after. Had all 300 come back in groceries, the next 300 to the roof would be the roof's.
+  A charge that bills took something of comes back in parts, and each refund is measured by what those before it left of it: after 75 of 300, a refund
+  of 225 to the roof is of that charge and one of 300 isn't. A refund is first of the part it is filed to, a goal's or what is filed to no goal. There what no
+  bill took comes back first, and what bills took is kept off. A hamper was 60 of the roof's and 40 of groceries, and a bill took the 40: 40 that come back in
+  groceries are kept off and 60 to the roof are the roof's, in either order. What comes back to no goal beyond that part is of the others together, again first
+  what no bill took. Of 100 of the roof's a bill took 60. 30 come back in groceries, which get them, and then 70 to the roof, which gets 10. A refund filed to a
+  goal is kept off no more than bills took of that goal's own part. A charge that no bill took anything of comes back once, whatever the refund is.
   A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
   clothes taken back: a coat of 50 bought before it stays bought.
   One filed to a goal is of the newest such charge filed to the same goal, by the same rule, and one filed to no goal may be of a
