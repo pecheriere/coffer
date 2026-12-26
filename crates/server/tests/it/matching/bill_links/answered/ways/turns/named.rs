@@ -258,6 +258,50 @@ async fn paid_outside_from_the_next_day_on_closes_no_bill_that_a_bank_opens() {
     members_words_stand(false, false, turns.into()).await;
 }
 
+/// The rent of every week is about 800. An agent says that 50 of the bank's 300 of 7 November paid the
+/// bill of the 5th, which closes it, and Alice that the rest paid the storage. So the bank's 500 pay the
+/// bill of the 12th. She ends the rent before the bill of the 19th: that is no word on the one of the
+/// 5th. 1,200 are planned, and the bank makes the 300 only 200, all of which are the storage's. Nothing
+/// pays the bill of the 5th any more, so it is open and costs the 1,200.
+#[tokio::test]
+async fn an_end_after_a_bill_doesnt_close_it_once_a_bank_leaves_nothing_of_its_payment() {
+    let turn = |kind, on, by_agent| Move {
+        kind,
+        payment: 1,
+        on,
+        by_agent,
+    };
+    let (plans_800, plans_1_200, by_100) = (COSTS_ABOUT_WHAT_IS_PAID, 13, 3);
+    let turns = [
+        (
+            Move {
+                payment: 0,
+                ..turn(plans_800, 0, false)
+            },
+            "paid",
+            [800, 800, 0],
+        ),
+        (turn(MARKS, 0, false), "paid", [800, 800, 0]),
+        (turn(SHARES, 0, true), "paid", [800, 50, 0]),
+        (turn(PAYS_STORAGE, 0, false), "paid", [800, 50, 0]),
+        (turn(ENDS, 2, false), "paid", [800, 50, 0]),
+        (turn(plans_1_200, 0, false), "paid", [800, 50, 0]),
+        (
+            turn(bank::CORRECTS, by_100, false),
+            "open",
+            [1_200, 0, 1_200],
+        ),
+    ];
+    let home = Household::new(true).await;
+    for (at, (one, state, amounts)) in turns.iter().enumerate() {
+        home.takes(one).await;
+        let name = format!("turn {at}, of kind {}", one.kind);
+        home.shows(&name, NOVEMBER, state, *amounts).await;
+    }
+    let turns = turns.map(|(one, ..)| one);
+    members_words_stand(true, false, turns.into()).await;
+}
+
 /// The bank's 800 are over a quarter of 3,000, so they close the bill once it is approximate, and it
 /// keeps that amount whatever is planned since: 5,000, of which they are under a quarter, or a cent.
 /// The bank takes 100 off, which leaves under a quarter of the 3,000. So the bill opens and costs what is

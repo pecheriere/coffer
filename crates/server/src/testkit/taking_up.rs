@@ -49,17 +49,18 @@ impl TestServer {
         (Ledger::new(store, clock, access, &self.config), dir)
     }
 
-    /// How the bills that members closed stand by the trial, and how they do once `actor` took
-    /// their paused items up again, were it `at` now. Writes nothing.
+    /// How the bills that members closed stand by the trial, first as all is stored and then once what
+    /// waited for a day that has come is matched, as the job does it. Last, how they do once `actor`
+    /// took their paused items up again after that. All of it were it `at` now. Writes nothing.
     ///
     /// # Panics
     ///
-    /// If either fails.
+    /// If any of it fails.
     pub async fn bills_tried_and_taken_up(
         &self,
         actor: &Actor,
         at: Timestamp,
-    ) -> [Vec<WholeBill>; 2] {
+    ) -> [Vec<WholeBill>; 3] {
         let clock = Arc::new(ManualClock::new(at));
         let zone = self.config.default_timezone.clone();
         let matcher = Matcher::new(clock.clone(), zone);
@@ -70,12 +71,14 @@ impl TestServer {
         let day = matcher.day(zone.as_ref());
         let month = CalendarMonth::of(day).expect("a month");
 
+        let as_stored = matcher.whole_bills(&mut tx, day).await.expect("a trial");
+        matcher.match_touched(&mut tx).await.expect("a matching");
         let tried = matcher.whole_bills(&mut tx, day).await.expect("a trial");
 
         let said = tx.bills_said_whole().await.expect("the bills");
         if said.is_empty() {
             // Of no bill, there is nothing to say however the items are taken up.
-            return [tried, Vec::new()];
+            return [as_stored, tried, Vec::new()];
         }
         let items: BTreeSet<_> = said.iter().map(|bill| bill.item).collect();
         for item in items {
@@ -98,6 +101,6 @@ impl TestServer {
             }
         });
         // Dropped, the transaction is rolled back.
-        [tried, stand.collect()]
+        [as_stored, tried, stand.collect()]
     }
 }

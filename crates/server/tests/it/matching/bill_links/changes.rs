@@ -10,7 +10,7 @@ use coffer_server::ledger::LedgerError;
 use coffer_server::ledger::bill_names::{BillNameInput, BillNamesInput, NameState};
 use coffer_store::BillAnswerRecord;
 
-use self::checked::{Approximate, Household, Item, LinksOf, NAMES, Payment, Said, Step};
+use self::checked::{Approximate, Household, Item, LeftOut, LinksOf, NAMES, Payment, Said, Step};
 use super::marked::Mark;
 use super::*;
 
@@ -64,7 +64,7 @@ struct Life {
     payments: Vec<Payment>,
     replanned: LinksOf,
     renamed: LinksOf,
-    left_out: LinksOf,
+    left_out: LeftOut,
 }
 
 impl Life {
@@ -99,7 +99,7 @@ impl Life {
             payments: Vec::new(),
             replanned: LinksOf::new(),
             renamed: LinksOf::new(),
-            left_out: LinksOf::new(),
+            left_out: LeftOut::new(),
         }
     }
 
@@ -296,11 +296,22 @@ impl Life {
                 one.is_refiled = gone.is_refiled;
             }
         }
-        for links in [&mut self.replanned, &mut self.renamed, &mut self.left_out] {
+        for links in [&mut self.replanned, &mut self.renamed] {
             for at in 0..2 {
                 if links.remove(&(at, gone.id)) {
                     links.insert((at, kept.id));
                 }
+            }
+        }
+        for at in 0..2 {
+            if let Some(beside) = self.left_out.remove(&(at, gone.id)) {
+                self.left_out.insert((at, kept.id), beside);
+            }
+        }
+        for beside in self.left_out.values_mut() {
+            // The two are one payment, which counted all along if either did.
+            if let Some(has_counted) = beside.remove(&gone.id) {
+                *beside.entry(kept.id).or_default() |= has_counted;
             }
         }
         // Whether the merge asks about another payment of these banks is a rule of its own.
@@ -524,11 +535,16 @@ impl Life {
         }
         // One whose bill has no date is asked about once that is back.
         for (at, item) in after.iter().enumerate() {
-            let out = marked.iter().filter(|one| item.has_coffers(**one, false));
-            self.left_out.extend(out.map(|one| (at, *one)));
+            for one in marked.iter().filter(|one| item.has_coffers(**one, false)) {
+                let out = self.left_out.entry((at, *one));
+                out.or_insert_with(|| before[at].linked_beside(*one));
+            }
         }
         self.left_out
-            .retain(|(at, one)| after[*at].has_coffers(*one, !marked.contains(one)));
+            .retain(|(at, one), _| after[*at].has_coffers(*one, !marked.contains(one)));
+        for ((at, one), beside) in &mut self.left_out {
+            after[*at].follows(*one, beside, &self.payments);
+        }
         if after.iter().all(|item| item.is_active) {
             for one in &mut self.payments {
                 one.is_refiled &= one.mark.is_some();
