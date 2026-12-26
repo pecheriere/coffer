@@ -310,7 +310,7 @@ impl Bills {
             before_history: before_history(input),
             unpaid,
             spending: shares.spending(),
-            taken: TakenFromBudgets::of_payments(shares.taken()),
+            taken: TakenFromBudgets::of_payments(shares.taken(), shares.taken_of_goals()),
             not_counted: book.not_counted,
             refunds: Vec::new(),
             read_through: None,

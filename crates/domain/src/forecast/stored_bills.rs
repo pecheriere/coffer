@@ -16,27 +16,30 @@
 //! - **An item with a row that can't be read** owes what the plan says, for as long as it may.
 //! - **What bills take off budgets** is no more than what the forecast counts as spent: a payment on
 //!   an account that it leaves out never was in a budget's month.
-//!
+//! - **What a bill took of a payment filed to a goal**, its goal didn't spend.
 //! - **What a cover took of a date** is that date's alone, and goes with it where a what-if moves it.
 //!   A lend that moves no money, as its target is gone, has to be left out by the caller: the
 //!   forecast takes such a one back, and the list of bills doesn't.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use jiff::Span;
 use jiff::civil::Date;
 
 use super::bill_matching::payments_read_from;
 use super::reduction::is_bill;
-use super::types::{ForecastError, ForecastInput, ItemInput, LineSource};
+use super::types::{BillsSource, ForecastError, ForecastInput, ItemInput, LineSource};
 use crate::bills::{
     Bill, BillId, BillItem, Bills, BillsInput, DueDate, HELD_DAYS, SAME_AMOUNT_DAYS,
     TakenFromBudgets, TakenOfPayment, closed_bills,
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::plan::{CalendarMonth, MonthSpan, PlanSchedule};
-use refunds::Refunds;
+pub use goals::GoalPayment;
+use refunds::{OfGoals, Refunds};
 
+mod goals;
 mod refunds;
 
 /// What only the store knows of the bills beside [`BillsInput`], and a forecast asks.
@@ -52,17 +55,37 @@ pub struct BesideStoredBills {
     /// The items with a row that can't be read, so that the dates given of them say nothing. Their
     /// `owed_from` is [`Date::MIN`] unless that can be read.
     pub unreadable: BTreeSet<PlannedItemId>,
+    /// Everything that is linked to goals and counts as spent of them by the forecast's `as_of`,
+    /// however old. Without what bills took of it, it says what each goal spent.
+    pub goal_payments: Vec<GoalPayment>,
 }
 
-/// The bills of `input`, at its `as_of`, from what is `stored` of them on its `day`, today, and what
-/// is known `beside` it. A hypothetical item has none: nothing is linked to it, and it owes from
-/// `as_of`.
+/// `input` with its bills, at its `as_of`, from what is `stored` of them on its `day`, today, and
+/// what is known `beside` it, and with goals that spent nothing of what bills took. The two go
+/// together: with the bills alone, a payment filed to a goal would count twice. A hypothetical item
+/// has no bills here: nothing is linked to it, and it owes from `as_of`.
 ///
 /// # Errors
 /// [`ForecastError::IncompleteInput`] when nothing is stored of one of the plan's bills, or when
 /// `input` lacks what an item was in the month of a bill that money is held for, be it all lent, or
-/// of one that nobody can read: its readers would leave that money out.
+/// of one that nobody can read: its readers would leave that money out. So it is when the payments
+/// `beside` aren't what a goal spent of which a bill took something.
 pub fn stored_bills(
+    stored: BillsInput,
+    beside: &BesideStoredBills,
+    mut input: ForecastInput,
+) -> Result<ForecastInput, ForecastError> {
+    let bills = read(stored, beside, &input)?;
+    goals::lower(
+        &mut input.items,
+        bills.taken().goals(),
+        &beside.goal_payments,
+    );
+    input.bills = BillsSource::HandedIn(Arc::new(bills));
+    Ok(input)
+}
+
+fn read(
     mut stored: BillsInput,
     beside: &BesideStoredBills,
     input: &ForecastInput,
@@ -127,11 +150,21 @@ pub fn stored_bills(
     if bills.iter().any(is_lost) {
         return Err(ForecastError::IncompleteInput);
     }
-    let refunds = Refunds::read(&bills, &stored.links, input);
+    let (of_goals, payments) = (bills.taken().goals(), &beside.goal_payments);
+    if !goals::are_whole(&input.items, of_goals, payments) {
+        return Err(ForecastError::IncompleteInput);
+    }
+    let mut of_goals = goals::within(of_goals, payments);
+    let goals = OfGoals {
+        payments,
+        taken: &of_goals,
+    };
+    let refunds = Refunds::read(&bills, &stored.links, input, &goals);
+    of_goals.extend(refunds.kept_off_goals);
     let mut taken = taken(&bills, input);
     taken.extend(refunds.kept_off);
     taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
-    let taken = TakenFromBudgets::of_payments(taken);
+    let taken = TakenFromBudgets::of_payments(taken, of_goals);
     Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
 }
 

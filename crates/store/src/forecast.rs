@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use coffer_domain::accounts::ConnectionLabel;
 use coffer_domain::forecast::{
-    ReceivedTransaction, RuleFiledTransfers, bills_looked_at_from, payments_read_from,
+    GoalPayment, ReceivedTransaction, RuleFiledTransfers, bills_looked_at_from, payments_read_from,
 };
 use coffer_domain::fx::RateBook;
 use coffer_domain::ids::{
@@ -723,7 +723,44 @@ impl StoreTx {
     pub async fn goals_used(&mut self, as_of: Date) -> Result<GoalsUsed, StoreError> {
         read_goals_used(&mut self.tx, as_of).await
     }
+
+    /// What each payment spent of each goal by `as_of`, in each category, ordered by goal and day:
+    /// what [`GoalsUsed::spent`] adds up. Of these a bill may have taken some.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::forecast_data_with_months`].
+    pub async fn goal_payments(&mut self, as_of: Date) -> Result<Vec<GoalPayment>, StoreError> {
+        let rows = sqlx::query(GOAL_PAYMENTS)
+            .bind(as_of.to_string())
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(StoreError::from_sqlx)?;
+        let payments = rows.iter().map(|row| {
+            Ok(GoalPayment {
+                goal: parsed(row, "goal")?,
+                transaction: parsed(row, "id")?,
+                category: parsed(row, "category")?,
+                posted_on: parsed(row, "posted_on")?,
+                spent: Money {
+                    minor_units: summed(row, "spent_minor")?,
+                    currency: currency_of(row)?,
+                },
+            })
+        });
+        payments.collect()
+    }
 }
+
+/// [`GOAL_SPENT`] by payment and category.
+const GOAL_PAYMENTS: &str = concat!(
+    "SELECT s.goal_id AS goal, t.id AS id, s.category_id AS category, t.posted_on AS posted_on, \
+     t.currency AS currency, -SUM(",
+    after_moved!("s.minor_units", both_counted),
+    ") AS spent_minor ",
+    goal_spending!(),
+    " GROUP BY s.goal_id, t.id, s.category_id ORDER BY s.goal_id, t.posted_on, t.id, s.category_id"
+);
 
 /// What lowers what goals have set aside.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -21,6 +21,7 @@ use crate::money::Money;
 use crate::plan::{MonthSpan, PlanTier};
 
 mod drawn;
+mod goals;
 mod lends;
 mod pools;
 mod undone;
@@ -94,6 +95,7 @@ impl Stored {
             possible_duplicate: false,
         });
         let part = PaymentPart {
+            goal: None,
             category: Some(category),
             amount_minor: amount.minor_units,
         };
@@ -132,7 +134,12 @@ impl Stored {
     }
 
     pub(super) fn build(&self) -> Result<Bills, ForecastError> {
-        stored_bills(self.bills.clone(), &self.beside, &self.forecast)
+        let input = self.forecast.clone();
+        let input = stored_bills(self.bills.clone(), &self.beside, input)?;
+        let BillsSource::HandedIn(bills) = input.bills else {
+            panic!("the stored ones");
+        };
+        Ok((*bills).clone())
     }
 
     /// The forecast's input, with the bills built and the spending of its month added up.
@@ -150,11 +157,11 @@ impl Stored {
             // The store gives no less, though more may have come back.
             spent_minor: minor.max(0),
         });
-        ForecastInput {
-            bills: BillsSource::HandedIn(std::sync::Arc::new(self.build().unwrap())),
+        let input = ForecastInput {
             category_spent: spent.collect(),
             ..self.forecast.clone()
-        }
+        };
+        stored_bills(self.bills.clone(), &self.beside, input).unwrap()
     }
 
     fn answers(&self) -> Answers {

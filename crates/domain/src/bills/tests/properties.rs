@@ -147,6 +147,7 @@ fn build(items: &[ItemPlan], payments: &[PaymentPlan], on: i64) -> Home {
                 let parts = &mut home.payment(paid).parts;
                 parts[0].amount_minor = usual;
                 parts.push(PaymentPart {
+                    goal: None,
                     category: Some(other_category()),
                     amount_minor: plan.amount - usual,
                 });

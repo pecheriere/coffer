@@ -149,6 +149,7 @@ fn a_link_that_counts_for_nothing_is_listed_with_the_reason() {
 #[test]
 fn nothing_of_no_amount_and_no_payment_without_a_part_can_be_built() {
     let part = crate::bills::PaymentPart {
+        goal: None,
         category: None,
         amount_minor: 1,
     };
