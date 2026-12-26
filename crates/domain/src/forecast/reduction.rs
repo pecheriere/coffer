@@ -43,8 +43,8 @@ use super::old_rule::budgets_of;
 use super::types::{
     BillsSource, Caution, ForecastError, ForecastInput, ItemInput, LineSource, OccurrencePayment,
 };
-use super::{income_arrived, money, old_rule};
-use crate::bills::{self, BillState, Bills};
+use super::{income_arrived, money, not_shown, old_rule};
+use crate::bills::{self, BillState, Bills, NotShown};
 use crate::ids::CategoryId;
 use crate::money::{Currency, Money};
 use crate::plan::{CalendarMonth, PlanDirection, PlanSchedule, PlanSpending};
@@ -85,8 +85,11 @@ pub(super) struct ItemAdjustment {
     /// What spending took off a budget's need. With covers that isn't `reduced_by`: what it was
     /// given may be spent too, and what it gave was no longer there to spend.
     pub(super) lowered_by: i128,
-    /// What a recurring bill or one-off dated before `as_of` still needs.
+    /// What a recurring bill or one-off dated before `as_of` still needs, and what is kept of
+    /// `not_shown`, whatever its bills are dated.
     pub(super) unpaid: i128,
+    /// What its bills took of payments that no balance shows yet, all in its item's currency.
+    pub(super) not_shown: Vec<NotShown>,
     /// What the transactions say of each occurrence the look-back reaches, and of each later one
     /// a payment already paid, by date. For income, each from `as_of` on that already arrived.
     pub(super) payments: Vec<OccurrencePayment>,
@@ -260,22 +263,11 @@ pub(super) fn reduce_with(
     closed: Option<&MonthsRecord>,
 ) -> Result<Reduction, ForecastError> {
     let in_month = CalendarMonth::of(input.as_of).map_err(|_| ForecastError::OutOfRange)?;
-    let mut spent = spent_by_pool(input, in_month, closed);
-    if matches!(input.bills, BillsSource::HandedIn(_)) && closed.is_none() {
-        // A month that got back more than it spent is 0 in `category_spent`, which today's rule
-        // starts from. What stored bills take can be below 0, as when last month's rent comes back,
-        // so it comes off what was really spent: 200 bought and 300 back are -100, not 0.
-        let days = in_month.first_day()..=spent_through;
-        let rows = input.spent_transactions.iter();
-        let mut net: BTreeMap<PoolKey, i128> = BTreeMap::new();
-        for row in rows.filter(|row| days.contains(&row.posted_on)) {
-            let of_pool = net.entry((row.category, row.currency)).or_default();
-            *of_pool += i128::from(row.spent_minor);
-        }
-        for (key, spent) in spent.iter_mut().filter(|(_, spent)| **spent == 0) {
-            *spent = net.get(key).copied().unwrap_or(0).min(0);
-        }
-    }
+    let spent = if matches!(input.bills, BillsSource::HandedIn(_)) && closed.is_none() {
+        super::stored_months::spent_beside_stored_bills(input, in_month, spent_through)
+    } else {
+        spent_by_pool(input, in_month, closed)
+    };
     let month_budgets = month_budgets(input, end_exclusive);
     let (answers, refund_cautions) = match &input.bills {
         BillsSource::OldRule => {
@@ -442,6 +434,11 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
         let owed_from = answers.owed_from(id);
         let last_bill_on = last_bill_on.max(answers.read_through());
         let lends_by_date = is_bill(item) && answers.lends_by_date();
+        let mut not_shown = not_shown::of_item(input, answers, of, id);
+        let its_own = not_shown.remove(&item.amount.currency).unwrap_or_default();
+        for &currency in not_shown.keys() {
+            others.entry(currency).or_default();
+        }
         by_item.push(ItemAdjustment {
             bills: found,
             last_bill_on,
@@ -449,9 +446,12 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
             elsewhere,
             settled_elsewhere,
             lends_by_date,
+            unpaid: not_shown::sum(&its_own),
+            not_shown: its_own,
             ..ItemAdjustment::default()
         });
         for (currency, bills) in others {
+            let not_shown = not_shown.remove(&currency).unwrap_or_default();
             let amount = Money {
                 minor_units: 0,
                 currency,
@@ -467,6 +467,8 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
                 owed_from,
                 is_kept: true,
                 lends_by_date,
+                unpaid: not_shown::sum(&not_shown),
+                not_shown,
                 ..ItemAdjustment::default()
             });
         }

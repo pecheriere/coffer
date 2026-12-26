@@ -474,8 +474,147 @@ async fn a_payment_is_free_as_its_day_comes_if_what_came_meanwhile_was_all_of_th
     }
 }
 
+/// 500 and 300 paid the rent of 1,000. The bank makes the 300 100, and dates them on the 20th and back.
+/// On the 20th they were next to the 100 typed in on the 16th, and may be those: so they count for
+/// nothing still. Somebody says that 50 of them paid the storage. That counts though they may be a
+/// duplicate, but has coffer's link of them to the rent count no more than before. The rent isn't paid
+/// whole with the other 50, so by that word the link goes (§6): no other payment took its place.
+#[tokio::test]
+async fn a_word_on_a_possible_duplicate_has_it_pay_no_other_bill_again() {
+    let of_300 = 1;
+    let less = (bank::CORRECTS, of_300, 3, false);
+    for (is_weekly, by_agent) in [(false, true), (false, false), (true, true), (true, false)] {
+        let turns = [
+            (less, json!(["open", 1_000, 700, 300])),
+            (less, json!(["open", 1_000, 600, 400])),
+            (
+                (bank::DATES_LATER, of_300, 0, false),
+                json!(["open", 1_000, 500, 500]),
+            ),
+            (
+                (bank::DATES_BACK, of_300, 0, false),
+                json!(["open", 1_000, 500, 500]),
+            ),
+            (
+                (PAYS_A_PART, of_300, 0, by_agent),
+                json!(["open", 1_000, 500, 500]),
+            ),
+        ];
+        let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
+/// The same of both: the bank makes each 100, dates both on the 20th, and back in either order. Then an
+/// agent says that 50 of each paid the storage.
+#[tokio::test]
+async fn a_word_on_each_of_two_possible_duplicates_has_neither_pay_again() {
+    for [first, last] in [[0, 1], [1, 0]] {
+        let less = |payment| (bank::CORRECTS, payment, 3, false);
+        let mut turns = vec![less(0); 4];
+        turns.extend([less(1); 2]);
+        turns.extend([0, 1].map(|payment| (bank::DATES_LATER, payment, 0, false)));
+        turns.extend([first, last].map(|payment| (bank::DATES_BACK, payment, 0, false)));
+        turns.extend([first, last].map(|payment| (PAYS_A_PART, payment, 0, true)));
+        for is_weekly in [false, true] {
+            Box::pin(play(is_weekly, false, &turns)).await;
+        }
+    }
+}
+
+/// 500 and 300 paid a rent that costs about 1,000. The bank makes the 300 100, and 1,200 are planned.
+/// Then the 100 count for nothing for a time: they may be the 100 typed in on the 16th, or their account
+/// is left out. Alice says that the 500 didn't pay the rent. What is only said for a time ends nothing,
+/// so the 100 closed it still, and it is open at the 1,000 it was paid at (§7). Once they count again
+/// they are too little to close it (§5), and it costs the 1,200 planned now.
+#[tokio::test]
+async fn a_bill_closed_for_less_keeps_its_amount_while_what_closed_it_is_left_out() {
+    let (of_500, of_300, typed_in) = (0, 1, 2);
+    let (plans_1_200, didnt_pay) = (13, 1);
+    let less = (bank::CORRECTS, of_300, 3, false);
+    let begin = [
+        ((MARKS, 0, 0, false), json!(["paid", 1_000, 800, 0])),
+        (less, json!(["paid", 1_000, 700, 0])),
+        (less, json!(["paid", 1_000, 600, 0])),
+    ];
+    let is_open = json!(["open", 1_000, 0, 1_000]);
+    let as_a_duplicate = [
+        (
+            (bank::DATES_LATER, of_300, 0, false),
+            json!(["paid", 1_000, 500, 0]),
+        ),
+        (
+            (bank::DATES_BACK, of_300, 0, false),
+            json!(["paid", 1_000, 500, 0]),
+        ),
+        ((plans_1_200, 0, 0, true), json!(["paid", 1_000, 500, 0])),
+        ((didnt_pay, of_500, 0, false), is_open.clone()),
+    ];
+    let with_its_account = [
+        ((LEAVES_THE_ACCOUNT_OUT, 0, 0, false), is_open.clone()),
+        ((plans_1_200, 0, 0, true), is_open.clone()),
+        ((didnt_pay, of_500, 0, false), is_open),
+        (
+            (COUNTS_THE_ACCOUNT, 0, 0, false),
+            json!(["open", 1_200, 0, 1_200]),
+        ),
+    ];
+    for is_weekly in [false, true] {
+        for turns in [&as_a_duplicate, &with_its_account] {
+            let turns: Vec<_> = begin.iter().chain(turns).collect();
+            let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+            for (at, (_, stands)) in turns.iter().enumerate() {
+                let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
+                assert_eq!(&home.of_november().await, stands, "after turn {at}");
+            }
+        }
+        let moves = begin.iter().chain(&as_a_duplicate).map(|(one, _)| *one);
+        let moves: Vec<_> = moves.collect();
+        let home = Box::pin(play(is_weekly, false, &moves)).await;
+        let (ledger, alice) = (
+            home.rent.world.server.app_state().ledger,
+            &home.rent.world.alice,
+        );
+        let (of_300, typed_in) = (home.payments[of_300], home.payments[typed_in]);
+        let apart = ledger.dismiss_duplicate(alice, of_300, &[typed_in]).await;
+        apart.unwrap();
+        let stands = home.of_november().await;
+        assert_eq!(stands, json!(["open", 1_200, 0, 1_200]), "told apart");
+    }
+}
+
+/// 500 and 300 paid 800 of the rent of 1,000, and an agent says that it is paid where coffer can't see,
+/// from its first bill on: that is paid. The bank dates the 500 later, or their account is left out. The
+/// agent takes the name off, and Alice plans a cent. Once the 500 count again their link has nothing to
+/// rest on and goes. The agent's word closes the bill still, so it keeps the 1,000 it cost.
+#[tokio::test]
+async fn a_bill_paid_outside_stays_paid_as_a_payment_without_a_name_goes() {
+    let (from_its_day, plans_a_cent) = (2, 23);
+    let is_paid = |paid: i64| json!(["paid", 1_000, paid, 0]);
+    for (goes, comes, is_left) in [
+        (bank::DATES_LATER, bank::DATES_BACK, 300),
+        (LEAVES_THE_ACCOUNT_OUT, COUNTS_THE_ACCOUNT, 0),
+    ] {
+        let turns = [
+            ((PAID_OUTSIDE, 0, from_its_day, true), is_paid(800)),
+            ((goes, 0, 0, false), is_paid(is_left)),
+            ((TAKES_THE_NAME_OFF, 0, 0, true), is_paid(0)),
+            ((plans_a_cent, 0, 0, false), is_paid(0)),
+            ((comes, 0, 0, false), is_paid(0)),
+        ];
+        let moves: Vec<_> = turns.iter().map(|(one, _)| *one).collect();
+        for (at, (_, stands)) in turns.iter().enumerate() {
+            let home = Box::pin(play(false, false, &moves[..=at])).await;
+            assert_eq!(&home.of_november().await, stands, "after turn {at}");
+        }
+    }
+}
+
 proptest! {
-    #![proptest_config(Config::with_cases(cases()))]
+    #![proptest_config(config(seeds_of!("ahead/monthly")))]
 
     /// The rent is due every month, in November or once it is over and settled.
     #[test]
@@ -484,6 +623,10 @@ proptest! {
     ) {
         hold(false, is_over, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("ahead/weekly")))]
 
     /// The same with a rent of every week.
     #[test]
@@ -492,6 +635,10 @@ proptest! {
     ) {
         hold(true, is_over, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("ahead/closed_for_less")))]
 
     /// Of a rent that is approximate, monthly or weekly, in November.
     #[test]

@@ -25,11 +25,13 @@
 //!   less by itself (`by_date.rs`). Today's rules keep a bill's covers for the item as a whole.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use jiff::civil::Date;
 
 use super::bills_paid::occurrences_paid;
 use super::buckets::{carries_excess, long_budgets, skips_a_month};
+use super::openings::opening_of;
 use super::reduction::{ItemAdjustment, KeptItem, PoolKey, all_items, is_stored_budget, pool_key};
 use super::{
     Caution, ForecastError, ForecastInput, ItemInput, LineSource, LongBudget, count, money,
@@ -236,6 +238,16 @@ struct Party {
     room: i128,
     /// The first month whose covers it keeps.
     since: CalendarMonth,
+    /// The months whose covers are in its opening.
+    in_opening: Option<Range<CalendarMonth>>,
+}
+
+impl Party {
+    fn keeps_covers_of(&self, month: CalendarMonth) -> bool {
+        let in_opening = self.in_opening.as_ref();
+        self.is_goal
+            || (self.since <= month && !in_opening.is_some_and(|months| months.contains(&month)))
+    }
 }
 
 /// By item and currency: an item is one in each currency that its bills cost something in, and a
@@ -287,6 +299,7 @@ fn parties<'a>(
             lends_by_date,
             room: if lends_by_date { 0 } else { room },
             since,
+            in_opening: None,
         };
         parties.insert((id, item.amount.currency), party);
     }
@@ -325,7 +338,7 @@ impl CoverMoves {
     ) -> Result<Self, ForecastError> {
         let mut moves = vec![Moves::default(); input.items.len() + kept.len()];
         let mut cautions = Vec::new();
-        if input.covers.is_empty() {
+        if input.covers.is_empty() && input.openings.is_empty() {
             enter_lent(all_items(input, kept), month, by_item, &mut moves);
             return Ok(Self {
                 month,
@@ -338,6 +351,33 @@ impl CoverMoves {
         }
         let long = long_budgets(&input.items, month)?;
         let mut parties = parties(all_items(input, kept), month, &long, by_item)?;
+        // What covers moved before a budget's opening is in the opening.
+        for one in &long {
+            if let Some(opening) = opening_of(input, one, month)
+                && let Some(party) = parties.get_mut(&(one.item, one.amount.currency))
+                && let Some(moves) = moves.get_mut(party.index)
+            {
+                // As with any finished month, a budget gives no more than it plans now.
+                let covered = opening.covered().max(-party.room);
+                party.room += covered;
+                moves.into += covered.max(0);
+                moves.out_of += (-covered).max(0);
+                // The emergency fund's moved nothing, so the opening doesn't hold them.
+                let parts = opening.worked_out.as_ref();
+                let from = parts.map(|parts| month_of(parts.first_day())).transpose()?;
+                let before = from.unwrap_or(party.since)..opening.month;
+                for cover in &input.covers {
+                    if cover.from == CoverSource::EmergencyFund
+                        && (cover.to, cover.amount.currency) == (one.item, one.amount.currency)
+                        && before.contains(&cover.month)
+                    {
+                        moves.from_fund += i128::from(cover.amount.minor_units).max(0);
+                        moves.covers.push(cover.id);
+                    }
+                }
+                party.in_opening = Some(before);
+            }
+        }
         let mut covers: Vec<&CoverInput> = input
             .covers
             .iter()
@@ -477,7 +517,7 @@ fn apply(
 ) -> i128 {
     let amount = i128::from(cover.amount.minor_units).max(0);
     let currency = cover.amount.currency;
-    let keeps = |party: &Party| party.is_goal || party.since <= cover.month;
+    let keeps = |party: &Party| party.keeps_covers_of(cover.month);
     let to = parties
         .get(&(cover.to, currency))
         .filter(|party| !party.is_goal && keeps(party))

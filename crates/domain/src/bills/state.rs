@@ -174,9 +174,20 @@ impl Bill {
     }
 }
 
+/// What one bill took of a payment that its account's balance doesn't show yet: the bill needs it no
+/// more, and it is still in the cash that the balance says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotShown {
+    pub bill: BillId,
+    pub transaction: TransactionId,
+    /// Above 0, in the payment's currency, which may be another than the bill's.
+    pub amount: Money,
+}
+
 /// Every bill from its item's `owed_from` on, and what follows from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bills {
+    not_shown: Vec<NotShown>,
     by_id: BTreeMap<BillId, Bill>,
     owed_from: BTreeMap<PlannedItemId, Date>,
     before_history: Vec<BeforeHistory>,
@@ -211,6 +222,18 @@ impl Bills {
             read_through: Some(read_through),
             ..self
         }
+    }
+
+    /// These, with what they took of payments that no balance shows yet.
+    pub(crate) fn beside_balances(self, not_shown: Vec<NotShown>) -> Self {
+        Self { not_shown, ..self }
+    }
+
+    /// What they took of payments that no balance shows yet, by bill. Only those read for a
+    /// forecast have any.
+    #[must_use]
+    pub fn not_shown(&self) -> &[NotShown] {
+        &self.not_shown
     }
 
     /// The refunds that may be of what paid a bill, by day. Only those read for a forecast have any.
@@ -260,6 +283,7 @@ impl Bills {
             not_counted: Vec::new(),
             taken,
             refunds: Vec::new(),
+            not_shown: Vec::new(),
             read_through: None,
             lends_by_date: false,
         }
@@ -310,9 +334,10 @@ impl Bills {
             before_history: before_history(input),
             unpaid,
             spending: shares.spending(),
-            taken: TakenFromBudgets::of_payments(shares.taken()),
+            taken: TakenFromBudgets::of_payments(shares.taken(), shares.taken_of_goals()),
             not_counted: book.not_counted,
             refunds: Vec::new(),
+            not_shown: Vec::new(),
             read_through: None,
             lends_by_date: true,
         }

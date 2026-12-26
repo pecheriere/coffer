@@ -244,7 +244,8 @@ fn account_cautions(account: &AccountInput, input: &ForecastInput, cautions: &mu
 
 /// A hint at an uncounted account matters only if the item could reach the number,
 /// which an inflow does not with income off. A goal listed here counts something,
-/// so a finished or fully spent one raises nothing.
+/// so a finished or fully spent one raises nothing. Nor does a bill of which only what paid it is
+/// left, kept until a balance shows it gone: that did leave an account that counts.
 fn item_cautions(
     line: &ItemLine,
     input: &ForecastInput,
@@ -252,7 +253,8 @@ fn item_cautions(
     counted: &BTreeSet<AccountId>,
     cautions: &mut Vec<Caution>,
 ) {
-    let only_shown = line.gross.minor_units == 0 && line.unpaid.minor_units == 0;
+    let left = line.awaiting_balance.map_or(0, |left| left.minor_units);
+    let only_shown = line.gross.minor_units == 0 && line.unpaid.minor_units == left;
     let in_the_number =
         !only_shown && (line.direction == PlanDirection::Outflow || input.include_income);
     if let Some(account) = line.account_hint

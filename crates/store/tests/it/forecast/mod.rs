@@ -8,6 +8,7 @@
 
 mod buckets;
 mod goals;
+mod not_shown;
 mod reads;
 mod report_rows;
 mod rule_filed;

@@ -470,6 +470,7 @@ impl Paid {
 }
 
 mod beside;
+mod elsewhere;
 
 /// 5.00 and 3.00 closed a bill of 10.00 together. The 5.00 count for nothing for a time, and nobody
 /// pays anything else meanwhile: the bill is paid by both again.

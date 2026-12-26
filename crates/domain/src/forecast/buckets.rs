@@ -43,7 +43,7 @@ mod types;
 pub use pace::Pace;
 pub use period::{BucketPeriod, LongBudget, long_budgets};
 pub(super) use period::{is_long_budget, skips_a_month};
-pub(super) use shares::{carries_excess, long_budgets_spent, long_budgets_used};
+pub(super) use shares::{carries_excess, long_budgets_spent, long_budgets_used, shared_until};
 pub use types::{
     Bucket, BucketKind, BucketPayment, BucketTotals, Buckets, BucketsInput, EmergencyFundBucket,
     GoalBucket,
@@ -90,7 +90,8 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
     let long = long_budgets(&forecast.items, month)?;
     let left_to_budgets = reduction.left_to_budgets.clone();
     let shares = shares::monthly_shares(&forecast.items, month, left_to_budgets, &long);
-    let long_spent = shares::long_budgets_spent(&long, month, input.months.as_ref())?;
+    let through = (month, month);
+    let long_spent = long_budgets_spent(forecast, &long, through, input.months.as_ref())?;
     let mut buckets = Vec::new();
     let mut goals = Vec::new();
     for (index, item, adjustment) in reduction.items(forecast) {
@@ -144,7 +145,8 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
                 .spending_sensitive_currencies
                 .contains(&row.currency)
     };
-    let more = period::possible_duplicates(&long, month, input.months.as_ref(), counted);
+    let record = input.months.as_ref();
+    let more = period::possible_duplicates(forecast, &long, month, record, counted);
     if more > 0 {
         add_possible_duplicates(&mut cautions, more);
         if status == ForecastStatus::Firm {
@@ -163,7 +165,11 @@ pub fn compute_buckets(input: &BucketsInput) -> Result<Buckets, ForecastError> {
         blockers,
         cautions,
         earlier: Vec::new(),
-        awaiting_balance: Vec::new(),
+        awaiting_balance: if current {
+            super::not_shown::kept_for_bills(&reduction.items(forecast))?
+        } else {
+            Vec::new()
+        },
     })
 }
 

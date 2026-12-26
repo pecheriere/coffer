@@ -6,7 +6,8 @@
 //! of them is the one less the other, and less what covers took of those dates. The late ones are
 //! those of [`ItemAdjustment::late`], which its `unpaid` adds up and the cash projection takes off
 //! its first day. So over the same window each item's dates come to its line, whatever says which
-//! bills are paid.
+//! bills are paid, but for the line's `awaiting_balance`: a bill that was paid isn't coming, though
+//! its money is kept until a balance shows it gone.
 //!
 //! [`ItemAdjustment::late`]: super::reduction::ItemAdjustment::late
 

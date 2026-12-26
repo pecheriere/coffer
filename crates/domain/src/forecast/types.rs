@@ -11,7 +11,7 @@ use std::sync::Arc;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use super::{CoverInput, MonthsRecord};
+use super::{BudgetOpening, CoverInput, MonthsRecord};
 use crate::accounts::{BelongsTo, LiquidityClass};
 use crate::bills::Bills;
 use crate::fx::RateBook;
@@ -106,6 +106,10 @@ pub struct ForecastInput {
     /// that repeats less often than monthly keeps its covers for its whole period. One for a later
     /// month changes nothing.
     pub covers: Vec<CoverInput>,
+    /// What the old rule left each budget when a month began, for those whose period began before it
+    /// (bill matching design §12). Read only beside bills handed in, for that month and later ones:
+    /// the opening then stands for all that was spent and covered before it.
+    pub openings: Vec<BudgetOpening>,
     /// The months from [`covers_read_from`](super::covers_read_from) through today's, when it
     /// answers one: what says whether this month's covers are still needed.
     pub cover_months: Option<MonthsRecord>,

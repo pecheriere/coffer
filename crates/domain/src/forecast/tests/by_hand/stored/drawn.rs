@@ -451,6 +451,7 @@ fn live(
             continue;
         }
         parts.push(PaymentPart {
+            goal: None,
             category: Some(categories[category]),
             amount_minor: minor,
         });

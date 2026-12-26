@@ -91,10 +91,15 @@ impl Matcher {
         }
         for opening in &openings {
             if tx.put_budget_opening(opening).await? {
-                let changes = AuditChanges::new()
+                let mut changes = AuditChanges::new()
                     .set("month", opening.month.to_string())
-                    .set("amount_minor", opening.left.minor_units)
-                    .set("currency", opening.left.currency.as_str());
+                    .set("currency", opening.left.currency.as_str())
+                    .set("left_minor", opening.left.minor_units);
+                if let Some(parts) = &opening.worked_out {
+                    changes = changes
+                        .set("amount_minor", parts.amount_minor)
+                        .set("covered_minor", parts.covered_minor);
+                }
                 audit_item(&mut tx, now, "budget.open", opening.item, changes).await?;
             }
         }

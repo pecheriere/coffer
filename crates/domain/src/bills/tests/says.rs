@@ -229,6 +229,7 @@ fn what_a_split_gave_back_is_the_bills_too_once_all_of_it_is_linked() {
     let bill = home.bill(100, &[NOV]);
     let paid = home.pay("SHOP", 100, NOV);
     let part = |category, amount_minor| PaymentPart {
+        goal: None,
         category: Some(category),
         amount_minor,
     };
@@ -341,6 +342,7 @@ proptest! {
             let bill = home.bill(100, &[NOV]);
             let paid = home.pay("TRANSFER", amount, NOV);
             let part = |category, amount_minor| PaymentPart {
+        goal: None,
                 category: Some(category),
                 amount_minor,
             };

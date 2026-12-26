@@ -43,7 +43,7 @@ pub(in crate::forecast) fn as_last_month_left(
         .ok()
         .and_then(|day| CalendarMonth::of(day).ok())
         .ok_or(ForecastError::OutOfRange)?;
-    let spent = long_budgets_spent(&long, last_month, months)?;
+    let spent = long_budgets_spent(forecast, &long, (month, last_month), months)?;
     let earlier = forecast.covers.iter().filter(|cover| cover.month < month);
     let before = ForecastInput {
         covers: earlier.copied().collect(),

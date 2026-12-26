@@ -7,6 +7,7 @@ use coffer_domain::audit::{AuditActor, AuditChanges, AuditEntry};
 use coffer_domain::ids::CoverId;
 use coffer_domain::money::{Currency, Money};
 use coffer_domain::plan::CoverSource;
+use coffer_server::ledger::forecast::ForecastOptions;
 use coffer_store::{CoverRecord, StoreTx};
 
 use super::first::{run_job, twenty_thousand_payments, upgraded, waiting};
@@ -369,6 +370,81 @@ async fn how_long_a_write_waits_beside_the_openings() {
         started.elapsed()
     );
     assert_eq!(store.budget_openings().await.unwrap().len(), 20);
+}
+
+const TWELVE: [&str; 12] = [
+    "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11",
+];
+
+/// How long 12 yearly budgets take beside 20,000 transactions, in one category or one each: the job
+/// that writes their openings, today's forecast and buckets, reading the openings back, and the
+/// buckets worked out from them.
+#[tokio::test]
+#[ignore = "measures time, which a busy machine or a debug build makes meaningless"]
+#[expect(clippy::print_stdout, reason = "the times are what it is run for")]
+async fn how_long_twelve_long_budgets_take() {
+    for categories in [1, 12] {
+        let mut home = Home::new().await;
+        twenty_thousand_payments(&home.rent).await;
+        for name in &TWELVE[..categories] {
+            let category = home.rent.world.expense(name).await;
+            home.categories.push((name, category));
+        }
+        for at in 0..TWELVE.len() {
+            let budget = (TWELVE[at % categories], 30_000, "2025-12-10", 12);
+            home.plan(budget, "budget").await;
+        }
+        let world = &home.rent.world;
+        let store = &world.server.store;
+        let filed = "INSERT INTO transaction_splits (id, transaction_id, category_id, \
+             minor_units, position) SELECT id, id, (SELECT id FROM categories \
+             WHERE name = 'c' || (abs(amount_minor) % CAST(? AS INTEGER))), amount_minor, 0 \
+             FROM transactions";
+        let count = categories.to_string();
+        let filed = store.execute_unchecked_for_tests(filed, &count);
+        filed.await.unwrap();
+        upgraded(world).await;
+
+        let started = Instant::now();
+        run_job(world).await.unwrap();
+        println!(
+            "{categories} categories, the job: {:.1?}",
+            started.elapsed()
+        );
+
+        let ledger = world.server.app_state().ledger;
+        let (mut forecasts, mut buckets) = (Vec::new(), Vec::new());
+        for _ in 0..15 {
+            let started = Instant::now();
+            let options = ForecastOptions::default();
+            ledger.forecast(&world.alice, options).await.unwrap();
+            forecasts.push(started.elapsed());
+            let started = Instant::now();
+            ledger.buckets(&world.alice, None).await.unwrap();
+            buckets.push(started.elapsed());
+        }
+        println!("today's forecast: {:.1?}", median(forecasts));
+        println!("today's buckets: {:.1?}", median(buckets));
+
+        let rent = id(&home.rent.item);
+        home.change(rent, &json!({"active": false})).await;
+        let (mut read, mut beside) = (Vec::new(), Vec::new());
+        for _ in 0..15 {
+            let started = Instant::now();
+            assert_eq!(store.budget_openings().await.unwrap().len(), 12);
+            read.push(started.elapsed());
+            let started = Instant::now();
+            world.server.buckets_beside_openings().await;
+            beside.push(started.elapsed());
+        }
+        println!("reading the openings: {:.1?}", median(read));
+        println!("buckets beside them: {:.1?}", median(beside));
+    }
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort_unstable();
+    times[times.len() / 2]
 }
 
 /// What a budget carried needs the whole plan, so it waits until all of it can be read.
