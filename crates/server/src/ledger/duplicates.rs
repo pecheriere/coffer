@@ -348,6 +348,8 @@ pub(crate) async fn absorb(
     tx.answer_noted_questions(&[sides]).await?;
     let said = SaidOfBills::read(tx, duplicate.id).await?;
     let matched = Matched::read(tx, duplicate.id).await?;
+    // The one kept may count, and another payment have paid the bill meanwhile.
+    tx.merge_links_beside(duplicate.id, target.id).await?;
     let discarded = orders.unset(said.unset(merged_away(duplicate, target.id)?));
     // One that held several records, or that a person entered, may have orders of its own. A
     // record of an unbound provider account may come back, so it counts too.

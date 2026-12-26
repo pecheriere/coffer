@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7a929cfa50f0a871293c06ff042bf6078cc8eb49eab16c72f6e4e7d62d9b2614 # shrinks to turns = [Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 2, on: 0, by_agent: false }, Move { kind: 56, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 0, on: 0, by_agent: false }]
+cc 876e3a0b8b5d520ede6fcc9361664f6bd18c6d51faba56542a7d4a591d249b03 # shrinks to turns = [Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 2, on: 0, by_agent: false }, Move { kind: 56, payment: 0, on: 0, by_agent: false }, Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 43, payment: 0, on: 1, by_agent: false }, Move { kind: 13, payment: 0, on: 0, by_agent: false }, Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 2, on: 0, by_agent: false }, Move { kind: 56, payment: 1, on: 0, by_agent: false }]
+cc c6d10146851e1a6d76921f9fb642d143945913a87274d6e9e74de80ca25b44a3 # shrinks to turns = [Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 2, on: 0, by_agent: false }, Move { kind: 56, payment: 1, on: 0, by_agent: false }, Move { kind: 55, payment: 1, on: 0, by_agent: false }, Move { kind: 43, payment: 1, on: 1, by_agent: false }, Move { kind: 13, payment: 1, on: 0, by_agent: false }, Move { kind: 55, payment: 0, on: 0, by_agent: false }, Move { kind: 0, payment: 2, on: 0, by_agent: false }, Move { kind: 56, payment: 0, on: 0, by_agent: false }]

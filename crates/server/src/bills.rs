@@ -140,6 +140,8 @@ impl Matcher {
             fault @ StoreError::DatabaseFault(_) => fault,
             error => StoreError::Backend(Box::new(error)),
         };
+        let today = self.today(tx, now).await.map_err(ends)?;
+        let mut left_out = LeftOut::note(tx, today.0).await.map_err(ends)?;
         let begun = match tx.bills_touched().await {
             Ok(touched) => tx.begin_bill_matching().await.map(|()| touched),
             Err(error) => Err(error),
@@ -148,12 +150,13 @@ impl Matcher {
             Ok(touched) => touched,
             Err(error) if tx.must_match_bills() => return Err(ends(error)),
             Err(error) => {
-                // Nothing was written, and all stays noted for the next write or the job.
+                // No link was written, and all stays noted for the next write or the job.
                 tracing::error!(?error, "what a write touched of the bills stays unmatched");
                 return Ok(());
             }
         };
-        let matched = match self.match_noted(tx, now, &touched).await {
+        let matched = Self::match_noted(tx, (now, today), &touched, &mut left_out);
+        let matched = match matched.await {
             Ok(()) => tx.keep_bill_matching().await,
             Err(error) => Err(error),
         };
@@ -193,12 +196,11 @@ impl Matcher {
     }
 
     async fn match_noted(
-        &self,
         tx: &mut StoreTx,
-        now: Timestamp,
+        (now, (day, month)): (Timestamp, (Date, CalendarMonth)),
         touched: &BillsTouched,
+        left_out: &mut LeftOut,
     ) -> Result<(), StoreError> {
-        let (day, month) = self.today(tx, now).await?;
         corrected::follow(tx, now, (day, month)).await?;
         // A bill that is open again costs what is planned, and all is read again with that before
         // any payment is offered to it. Each round but the last takes off an amount that was kept.
@@ -211,7 +213,8 @@ impl Matcher {
             unreadable.extend(before.unreadable);
             let household = Household::new(read, day);
             let found = (&mut too_little, &mut unreadable);
-            if household.match_touched(tx, now, touched, found).await? {
+            let matched = household.match_touched(tx, now, touched, left_out, found);
+            if matched.await? {
                 break (household, unreadable);
             }
         };
@@ -348,6 +351,7 @@ impl Household {
         tx: &mut StoreTx,
         now: Timestamp,
         touched: &BillsTouched,
+        left_out: &mut LeftOut,
         (too_little, unreadable): (&mut BTreeSet<LinkKey>, &mut BTreeSet<String>),
     ) -> Result<bool, StoreError> {
         let Parted {
@@ -366,8 +370,7 @@ impl Household {
             may.extend(gone.iter().map(|link: &BillLink| link.transaction));
         }
         may.extend(judged.iter().map(|link| link.transaction));
-        let left_out = LeftOut::read(tx, self.day).await?;
-        may.extend(left_out.payments_back());
+        may.extend(left_out.payments_back(&self.bills));
         if may.is_empty() {
             let repriced = self.reprice_open_bills(tx, touched, &judged);
             return Ok(!repriced.await?);
@@ -408,7 +411,7 @@ impl Household {
             let is_gone = self.is_gone(&link);
             if is_gone { &mut gone } else { &mut kept }.push(link);
         }
-        let again = self.paid_again(tx, &left_out, &mut kept, &mut payments, &unread);
+        let again = self.paid_again(tx, left_out, &mut kept, &mut payments, &unread);
         judged.extend(again.await?);
         if self.reprice_open_bills(tx, touched, &judged).await? {
             return Ok(false);

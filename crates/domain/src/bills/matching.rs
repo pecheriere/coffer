@@ -9,7 +9,7 @@ use super::book::{Book, Paid, Standing, days_from};
 use super::may_be::NotLinked;
 use super::names::BillName;
 use super::types::{BillId, BillItem, BillLink, BillPayment, BillsInput, DueDate, LinkBasis};
-use crate::ids::PlannedItemId;
+use crate::ids::{PlannedItemId, TransactionId};
 
 /// From this percentage of what is left of a date a payment is about that amount. That chooses
 /// between dates, and is asked of a biller who sells other things. It closes nothing.
@@ -164,32 +164,53 @@ pub struct PaidAgain {
     pub stay: Vec<BillLink>,
 }
 
-/// Which of `back`, coffer's own links of `input` whose payments didn't count for a time and do
-/// again, go because others paid the bill meanwhile (design §7). One whose bill has no date, or
-/// that counts for nothing for another reason, is in neither list: it is asked about later.
+/// One of coffer's own links whose payment didn't count for a time and does again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackLink {
+    pub link: BillLink,
+    /// The payments that were linked to its bill as its own stopped counting, and whether each has
+    /// counted ever since.
+    pub beside: BTreeMap<TransactionId, bool>,
+}
+
+/// Which of `back`, links of `input`, go because others paid the bill meanwhile (design §7). One
+/// whose bill has no date, or that counts for nothing for another reason, is in neither list: it is
+/// asked about later.
+///
+/// Any payment closes a bill that is approximate, or that somebody said was paid with less than it
+/// costs. Of those that closed such a bill together, each would do without the others, so one goes
+/// only if a payment that wasn't there beside it closes the bill, and none that was and counted all
+/// along.
 ///
 /// Where several would each do without the others, those of the oldest payments stay, as they are
 /// matched first.
 #[must_use]
-pub fn paid_again(input: &BillsInput, back: &[BillLink]) -> PaidAgain {
+pub fn paid_again(input: &BillsInput, back: &[BackLink]) -> PaidAgain {
     // Cut to what their bills ask beside this one, the others would never pay them without it.
     let book = Book::uncut(input, |_| Date::MIN);
     let of = |link: &BillLink| (link.transaction, link.bill);
-    let mut back: Vec<(&BillLink, Date)> = back
+    let mut back: Vec<(&BackLink, Date)> = back
         .iter()
-        .filter_map(|link| Some((link, book.payment(link.transaction)?.payment.posted_on)))
+        .filter_map(|one| Some((one, book.payment(one.link.transaction)?.payment.posted_on)))
         .collect();
-    back.sort_by_key(|(link, posted_on)| Reverse((*posted_on, link.transaction, link.bill)));
+    back.sort_by_key(|(one, posted_on)| Reverse((*posted_on, one.link.transaction, one.link.bill)));
     let mut found = PaidAgain::default();
     let mut gone = BTreeSet::new();
-    for (link, _) in back {
+    for (BackLink { link, beside }, _) in back {
         let Some(bill) = book.bills.get(&link.bill) else {
             continue;
         };
         if !bill.links.iter().any(|one| of(one) == of(link)) {
             continue;
         }
-        if bill.is_paid_by(|one| of(one) != of(link) && !gone.contains(&of(one))) {
+        let is_other = |one: &BillLink| of(one) != of(link) && !gone.contains(&of(one));
+        let is_new = |one: &BillLink| !beside.contains_key(&one.transaction);
+        let is_steady = |one: &BillLink| beside.get(&one.transaction) == Some(&true);
+        let is_closed_since = || {
+            bill.is_paid_by(|one| is_other(one) && is_new(one))
+                && !bill.is_paid_by(|one| is_other(one) && is_steady(one))
+        };
+        if bill.is_covered_by(is_other) || is_closed_since() {
             gone.insert(of(link));
             found.gone.push(*link);
         } else {

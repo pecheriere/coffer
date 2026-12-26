@@ -40,7 +40,7 @@ impl Rent {
     }
 
     /// Another item of 10.00 in the same category.
-    async fn beside(&self, name: &str, anchor_on: &str) -> PlannedItemId {
+    pub(super) async fn beside(&self, name: &str, anchor_on: &str) -> PlannedItemId {
         let body = outflow(name, 1_000, self.category, &monthly(anchor_on));
         id(&self.world.item(&body).await)
     }

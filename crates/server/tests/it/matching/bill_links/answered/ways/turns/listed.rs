@@ -61,7 +61,7 @@ struct Line {
     after: Amount,
     at: Timestamp,
     /// The calendar alone brought its bill back, and the last turn changed neither what the API shows of
-    /// the item nor a payment linked to it. Whether its write reached the bill all the same, which
+    /// the item, but for what it offers, nor a payment linked to it. Whether its write reached the bill all the same, which
     /// would end the line, nobody can know from outside. It is asked anew after each turn.
     may_be_over: bool,
 }
@@ -189,17 +189,34 @@ impl State {
         self.said.is_null()
     }
 
-    /// Whether the API shows the same of the item in both.
+    /// Whether the API shows the same of the item in both, but for the payments that it offers for a
+    /// bill. One is offered no more once it pays another item's bill, and that is a write on that one.
     fn is_shown_as(&self, other: &Self) -> bool {
         let bills = |of: &Self| -> Vec<Value> {
             let bills = of.bills.values();
             bills.map(|bill| bill.shown.clone()).collect()
         };
-        self.said == other.said
+        let without = |mut shown: Value, field: &str| {
+            if let Some(shown) = shown.as_object_mut() {
+                shown.remove(field);
+            }
+            shown
+        };
+        let (mut had, mut has) = (bills(self), bills(other));
+        let (mut said, mut says) = (self.said.clone(), other.said.clone());
+        if had != has {
+            for bills in [&mut had, &mut has] {
+                let shown = std::mem::take(bills).into_iter();
+                *bills = shown.map(|bill| without(bill, "may_be_paid_by")).collect();
+            }
+            // The revision covers what is offered too, and all else that it covers is compared here.
+            [said, says] = [said, says].map(|said| without(said, "revision"));
+        }
+        said == says
             && self.is_paused == other.is_paused
             && self.costs == other.costs
             && self.schedules == other.schedules
-            && bills(self) == bills(other)
+            && had == has
     }
 
     /// Which bill of its month that of `on` is.
@@ -215,6 +232,13 @@ impl State {
         } else {
             on == line.on
         }
+    }
+
+    /// Whether the bill of `line` comes to as much again as before the write that `line` is of.
+    fn is_owed_as_before(&self, line: &Line) -> bool {
+        let on = in_month(&self.days, line.on).get(line.place).copied();
+        let now = on.and_then(|on| self.bills.get(&on));
+        now.is_some_and(|now| now.comes_to.is_at_least(&line.before))
     }
 
     /// The links to bills that count for nothing.
@@ -390,6 +414,40 @@ async fn a_move_west_lists_nothing() {
     members_words_stand(false, false, turns).await;
 }
 
+/// Nothing pays a rent of about 1,000 once Alice took its name off. The agent says that it is paid
+/// outside, so it is owed for less: 1,000 before and nothing after. Then it says that the 100 of the
+/// 16th paid it, and that only the bills after it are paid outside. That is still less, until it moves
+/// the household to where it is the 15th: the 100 pay nothing there, and all of the 1,000 are owed again.
+///
+/// By the day alone that is nobody's write, so the line stays. Once 800 are planned, the bill has kept
+/// an amount of its own, and an item paid outside with such a bill is looked at as the zone changes:
+/// that write reaches the bill, so the line is over (§6).
+#[tokio::test]
+async fn a_move_west_ends_a_line_only_if_it_reaches_the_bill() {
+    let (links, typed_in) = (0, 2);
+    let begin = [
+        turn(MARKS, 0, 0, false),
+        turn(TAKES_THE_NAME_OFF, 0, 0, false),
+        // From the day of the first bill on, and from the day after it.
+        turn(PAID_OUTSIDE, 0, 2, true),
+        turn(links, typed_in, 0, true),
+        turn(PAID_OUTSIDE, 0, 0, true),
+    ];
+    let plans_800 = turn(COSTS_ABOUT_WHAT_IS_PAID, 0, 0, true);
+    let west = turn(MOVES_WEST, 0, 0, true);
+    for (name, then, lines) in [
+        ("before", vec![plans_800.clone()], 1),
+        ("by the day alone", vec![west.clone()], 1),
+        ("by a write", vec![plans_800, west], 0),
+    ] {
+        let turns = [&begin[..], &then[..]].concat();
+        let home = members_words_stand(false, false, turns).await;
+        let page = read(&home.rent, "/api/v1/bills?limit=200").await;
+        let listed = all(&page["lowered_by_agents"]["shown"]).len();
+        assert_eq!(listed, lines, "{name}");
+    }
+}
+
 /// The agent pauses the rent, of which Alice skipped November, and refuses a payment of it. What
 /// Alice says then is refused, so the line stays.
 #[tokio::test]
@@ -401,6 +459,47 @@ async fn a_members_turn_that_is_refused_ends_no_line() {
         turn(ALL_OF_IT, 0, 0, false),
     ];
     members_words_stand(false, true, turns).await;
+}
+
+/// 500, 300 and 100 paid the rent of about 1,000. The bank makes the 500 400, and the agent says that
+/// they paid the storage: the rent comes to 400 where it came to 800, which is a line. Alice takes the
+/// name off, so the 300 pay it no more, and the agent moves the household to where the day of the 100
+/// hasn't come. By that day alone all of the 1,000 are owed again, so the line stays.
+///
+/// Then the agent says that the 300 paid the storage too. They are offered for the rent no more, and
+/// that is all that changes there: the write reaches the storage's bill and not the rent's, whose line
+/// stays. One that does reach the rent's, as Alice marks it exact, ends the line.
+#[tokio::test]
+async fn a_payment_that_is_offered_no_more_ends_no_line() {
+    let (links, typed_in, corrects, by_100) = (0, 2, 43, 3);
+    let paid = |amount: i64| json!(["paid", 1_000, amount, 0]);
+    let all_is_owed = json!(["open", 1_000, 0, 1_000]);
+    let turns = [
+        (
+            turn(links, typed_in, 0, false),
+            json!(["open", 1_000, 900, 100]),
+            0,
+        ),
+        (turn(MARKS, 0, 0, false), paid(900), 0),
+        (turn(corrects, 0, by_100, false), paid(800), 0),
+        (turn(PAYS_STORAGE, 0, 0, true), paid(400), 1),
+        (turn(TAKES_THE_NAME_OFF, 0, 0, false), paid(100), 1),
+        (turn(MOVES_WEST, 0, 0, true), all_is_owed.clone(), 1),
+        (turn(PAYS_STORAGE, 1, 0, true), all_is_owed.clone(), 1),
+        (turn(UNMARKS, 0, 0, false), all_is_owed, 0),
+    ];
+    for (at, (_, stands, lines)) in turns.iter().enumerate() {
+        let so_far = turns[..=at].iter().map(|(one, ..)| one.clone()).collect();
+        let home = Box::pin(members_words_stand(false, false, so_far)).await;
+        let page = read(&home.rent, "/api/v1/bills?limit=200").await;
+        let mut bills = all(&page["items"]).iter();
+        let bill = bills.find(|one| one["item"] == home.rent.item && one["due_on"] == NOVEMBER);
+        let bill = bill.unwrap();
+        let [amount, paid, left] = ["amount", "paid", "left"].map(|of| &bill[of]["minor_units"]);
+        let is = json!([bill["state"], amount, paid, left]);
+        let listed = all(&page["lowered_by_agents"]["shown"]).len();
+        assert_eq!((&is, listed), (stands, *lines), "after turn {at}");
+    }
 }
 
 /// What the turns so far leave to be listed.
@@ -514,12 +613,19 @@ impl Listed {
     ) {
         // What a bill comes to by the calendar alone is nobody's write: a change of the zone lists
         // nothing, and the bills as they are then are what the next turn is held against.
+        // Only an item that is paid outside may be looked at for it, if a bill of it kept its amount,
+        // and then the line of one that is owed again may be over.
+        let mut lines = std::mem::take(&mut self.lines);
+        let is = self.is(item);
         if [MOVES_WEST, MOVES_EAST].contains(&one.kind) {
+            let may_be_reached = !is.said["paid_outside"].is_null();
+            for line in lines.iter_mut().filter(|line| line.item == item) {
+                line.may_be_over = may_be_reached && is.is_owed_as_before(line);
+            }
+            self.lines = lines;
             return;
         }
         let is_a_members = !one.by_agent && !one.is_a_banks();
-        let mut lines = std::mem::take(&mut self.lines);
-        let is = self.is(item);
         let is_touched = !was.is_shown_as(is) || had.is_reached(&self.payments, item);
         // A bank that says again what it said has nothing written.
         let is_nothing = !is_touched && one.is_a_banks() && had.are_as(&self.payments);
@@ -528,10 +634,7 @@ impl Listed {
             if line.item != item {
                 return true;
             }
-            let on = in_month(&is.days, line.on).get(line.place).copied();
-            let now = on.and_then(|on| is.bills.get(&on));
-            let is_back = now.is_some_and(|now| now.comes_to.is_at_least(&line.before));
-            if is_back && !is_nothing {
+            if is.is_owed_as_before(line) && !is_nothing {
                 let to = if is_touched {
                     &mut back
                 } else {

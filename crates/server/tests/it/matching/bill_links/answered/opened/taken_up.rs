@@ -2,6 +2,7 @@
 //! make of its bills: the months it was paused through owe nothing, so what came meanwhile pays the
 //! bill that a member closed.
 
+use coffer_store::WholeBill;
 use proptest::prelude::*;
 
 use super::*;
@@ -16,18 +17,37 @@ impl Rent {
 
     /// What an agent's write is held to now, and would be one and two months later, is what taking
     /// the paused items up again then makes of the bills.
+    ///
+    /// A payment whose day comes until then may be free, as others paid its bill meanwhile. The job
+    /// finds that out, and the trial names the same payments from then on. Before, it says at least of
+    /// the same bills that they are paid, and nothing else is asked of an agent's write. Today, no day
+    /// has come since the last matching, so the two are the same all along.
     pub(in super::super) async fn taking_up_is_as_tried(&self) {
         let now = self.world.server.clock.now();
         for days in [0, 35, 70] {
             let at = now + jiff::SignedDuration::from_hours(24 * days);
-            let both = self
+            let all = self
                 .world
                 .server
                 .bills_tried_and_taken_up(&self.world.alice, at);
-            let [tried, taken_up] = both.await;
+            let [as_stored, tried, taken_up] = all.await;
             assert!(
                 tried == taken_up,
                 "{days} days on, the trial says otherwise"
+            );
+            let are_paid = |bills: &[WholeBill]| -> Vec<_> {
+                let bills = bills.iter();
+                bills
+                    .map(|one| (one.bill, !one.paid_by.is_empty()))
+                    .collect()
+            };
+            assert!(
+                are_paid(&as_stored) == are_paid(&taken_up),
+                "{days} days on, the trial says otherwise of what isn't matched yet"
+            );
+            assert!(
+                days > 0 || as_stored == taken_up,
+                "the trial says otherwise today"
             );
         }
     }

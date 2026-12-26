@@ -321,6 +321,7 @@ impl StoreTx {
             .await
             .map_err(StoreError::from_sqlx)?;
         self.note_bills_closed_by_their_day().await?;
+        self.note_links_ahead(today).await?;
         self.refresh_after_zone_change(today).await
     }
 

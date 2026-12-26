@@ -127,12 +127,20 @@ impl Standing<'_> {
 
     /// Whether those of its links that `counts` says would close it alone.
     pub fn is_paid_by(&self, counts: impl Fn(&BillLink) -> bool) -> bool {
-        let links = || self.links.iter().filter(|link| counts(link));
-        let paid: i128 = links().map(|link| i128::from(link.amount_minor)).sum();
         let is_all = self.due.is_approximate
             || self.said == Some(BillSaid::PaidInFull)
-            || links().any(|link| link.closes);
-        is_all && paid > 0 || paid >= self.amount()
+            || self.links.iter().any(|link| counts(link) && link.closes);
+        is_all && self.paid_by(&counts) > 0 || self.is_covered_by(counts)
+    }
+
+    /// Whether those of its links that `counts` says come to all that it costs.
+    pub fn is_covered_by(&self, counts: impl Fn(&BillLink) -> bool) -> bool {
+        self.paid_by(counts) >= self.amount()
+    }
+
+    fn paid_by(&self, counts: impl Fn(&BillLink) -> bool) -> i128 {
+        let links = self.links.iter().filter(|link| counts(link));
+        links.map(|link| i128::from(link.amount_minor)).sum()
     }
 
     /// What is left to pay, 0 once closed.

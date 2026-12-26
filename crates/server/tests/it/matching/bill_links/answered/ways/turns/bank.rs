@@ -1,15 +1,21 @@
 //! A bank's turn: it reports a payment, corrects one by cents or takes its own back. Each goes through
 //! the sync, which alone knows a correction from another payment.
 
+use jiff::ToSpan as _;
+
 use super::super::super::reached::{Bank, fetches, lists, record};
 use super::*;
 
 /// The bank reports a payment of its own, says that it is of another amount, or takes it back.
 const REPORTS: usize = 40;
 const CORRECTS_ITS_OWN: usize = 41;
-const TAKES_BACK: usize = 42;
+pub(super) const TAKES_BACK: usize = 42;
 /// It corrects one of the payments of the beginning, up or down.
 pub(super) const CORRECTS: usize = 43;
+/// It dates one of them on a day to come, and on its first day again. `turns` draws neither, so that
+/// the cases saved of it are drawn still: `ahead` does.
+pub(super) const DATES_LATER: usize = 57;
+pub(super) const DATES_BACK: usize = 58;
 
 /// The payments of the beginning that are the bank's: the name, day and amount of each.
 pub(super) const OF_THE_BEGINNING: [(&str, Date, i64); 2] = [
@@ -36,7 +42,7 @@ pub(super) async fn lists_filed(
 
 impl Move {
     pub(super) fn is_a_banks(&self) -> bool {
-        (REPORTS..=CORRECTS).contains(&self.kind)
+        (REPORTS..=CORRECTS).contains(&self.kind) || [DATES_LATER, DATES_BACK].contains(&self.kind)
     }
 
     /// What a bank that corrects a payment adds to it: a trifle, or enough to matter to a bill that is
@@ -62,22 +68,35 @@ impl Household {
             TAKES_BACK => fetches(rent, bank, Vec::new(), &[&name]).await,
             _ => {
                 // The last of the three is no bank's.
-                let (name, on, _) = OF_THE_BEGINNING[one.payment % 2];
-                let (had, more) = (self.amount_of(name).await, one.more());
+                let (name, first_on, _) = OF_THE_BEGINNING[one.payment % 2];
+                let (on, had) = self.said_of(name).await;
+                let more = one.more();
                 // Something is left of it always.
                 let more = if had + more > 0 { more } else { -more };
-                let corrected = record(name, on, had + more);
-                fetches(rent, bank, vec![corrected], &[]).await;
+                let listed = match one.kind {
+                    DATES_LATER => record(name, self.today().await + 4.days(), had),
+                    DATES_BACK => record(name, first_on, had),
+                    _ => record(name, on, had + more),
+                };
+                fetches(rent, bank, vec![listed], &[]).await;
             }
         }
     }
 
-    /// What the bank said last of its payment `name`, whatever transaction holds that since.
-    async fn amount_of(&self, name: &str) -> i64 {
+    /// The household's day.
+    pub(super) async fn today(&self) -> Date {
+        let mut tx = self.rent.world.server.store.begin().await.unwrap();
+        tx.day_of_matching().await.unwrap().unwrap()
+    }
+
+    /// The day and amount that the bank said last of its payment `name`, whatever transaction holds
+    /// that since.
+    async fn said_of(&self, name: &str) -> (Date, i64) {
         let mut tx = self.rent.world.server.store.begin().await.unwrap();
         let held = tx.transactions_fed_by(self.bank.fed).await.unwrap();
         let mut records = held.iter().flat_map(|one| &one.sources);
         let record = records.find(|one| one.provider_txn_id == name);
-        -record.unwrap().fields.amount_minor
+        let fields = &record.unwrap().fields;
+        (fields.posted_on, -fields.amount_minor)
     }
 }

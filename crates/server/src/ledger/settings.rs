@@ -266,8 +266,17 @@ impl Ledger {
         let new_display = patch
             .display_currency
             .filter(|chosen| Some(*chosen) != current_display);
-        let current_zone = tx.household_zone().await?;
-        let new_zone = requested_zone.filter(|chosen| *chosen != current_zone);
+        let (current_zone, is_readable) = match tx.household_zone().await {
+            Ok(zone) => (zone, true),
+            // Nobody can tell the household's day by one that can't be read, so no write that touches
+            // a bill is made until another takes its place: this is the only way to give it one.
+            Err(error) if requested_zone.is_some() && !error.is_database_fault() => {
+                tracing::warn!(?error, "a time zone that can't be read is replaced");
+                (None, false)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let new_zone = requested_zone.filter(|chosen| !is_readable || *chosen != current_zone);
         let next = ForecastSettings {
             include_income: patch.include_income.unwrap_or(current.include_income),
             default_horizon_months: patch

@@ -269,8 +269,6 @@ struct MatchedLink {
     again: Option<WhyJudged>,
     /// The words of the name it rests on.
     name: Option<String>,
-    /// Whether its payment counted for nothing.
-    is_left_out: bool,
     /// What banks took off it by correcting its payment, whether or not its bill was paid.
     taken: Option<coffer_store::TakenByBank>,
 }
@@ -296,7 +294,6 @@ impl Matched {
                 taken: taken.get(&record.bill).copied(),
                 again: changed.get(&(transaction, record.bill)).copied(),
                 name: tx.name_behind_link(&record.link()).await?,
-                is_left_out: tx.is_link_left_out(&record.link()).await?,
                 record,
             });
         }
@@ -366,9 +363,6 @@ impl Matched {
             let why = matched.again.max(is_other.then_some(WhyJudged::Itself));
             tx.judge_link_again(&one.link(), why).await?;
             tx.set_name_behind_link(&one.link(), matched.name.as_deref())
-                .await?;
-            // The one kept may count, and another payment have paid the bill meanwhile.
-            tx.leave_link_out(kept.id, one.bill, matched.is_left_out)
                 .await?;
             given.push(one);
         }

@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 
 use coffer_domain::bills::BillSaid;
 use coffer_store::BillItemSaid;
+use proptest::test_runner::FileFailurePersistence;
 
 use super::*;
 
+mod ahead;
 mod bank;
 mod kinds;
 mod listed;
@@ -347,16 +349,17 @@ impl Household {
         let item = tx.get_planned_item(id(&self.rent.item), month).await;
         let item = item.unwrap();
         let open = |bill: &&Value| ["open", "to_come"].contains(&bill["state"].as_str().unwrap());
-        // A payment that doesn't count for now, as its account is left out or its day hasn't come,
-        // ends nothing: the bill that it closed keeps the amount it was paid at (§7).
+        // A payment that doesn't count for now, as its account is left out, its day hasn't come or it
+        // may be a duplicate, ends nothing: the bill that it closed keeps what it was paid at (§7).
+        let for_now = [json!("payment_not_counted"), json!("may_be_duplicate")];
         let idle = &shown["plan_item"]["links_not_counted"]["shown"];
         let idle = idle.as_array().unwrap();
         let mut links = self.rent.stored().await.payments;
         links.retain(|link| link.bill.item == id(&self.rent.item));
         let is_closed_but_for_now = |bill: &&Value| {
-            let idle = idle.iter().filter(|link| {
-                link["due_on"] == bill["due_on"] && link["why"] == "payment_not_counted"
-            });
+            let idle = idle
+                .iter()
+                .filter(|link| link["due_on"] == bill["due_on"] && for_now.contains(&link["why"]));
             let idle: Vec<i64> = idle
                 .map(|one| one["minor_units"].as_i64().unwrap())
                 .collect();
@@ -592,8 +595,9 @@ impl Words {
     }
 }
 
-/// Turns on a rent that is weekly or monthly, in November or once it is over and settled.
-async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
+/// Turns on a rent that is weekly or monthly, in November or once it is over and settled, and the
+/// household as they leave it.
+async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) -> Household {
     let mut home = Household::new(is_weekly).await;
     if is_over {
         home = home.settled_november().await;
@@ -619,6 +623,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             listed.after(&home, one, true).await;
             home.rent.world.server.clock.advance(second);
         }
+        let ahead = home.links_ahead().await;
         let done = if one.is_a_banks() {
             home.banks_turn(one).await;
             Ok(())
@@ -628,6 +633,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
         let is_failure =
             |error: &LedgerError| matches!(error, LedgerError::Internal(_) | LedgerError::Store(_));
         assert!(!done.as_ref().is_err_and(is_failure), "a turn failed");
+        home.links_wait_for_their_day(one, &ahead).await;
         home.rent.taking_up_is_as_tried().await;
         if one.kind == DELETES && done.is_ok() {
             let of_storage = before.of_storage();
@@ -636,7 +642,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             let left = home.words().await.of_storage();
             assert!(left == of_storage, "a member's word on the storage changed");
             listed.after(&home, one, true).await;
-            return;
+            return home;
         }
         // What was said of a bill goes along to its new day, whoever changes the schedule.
         let had = home.days.clone();
@@ -699,6 +705,7 @@ async fn members_words_stand(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
             was.is_closed |= now.is_some_and(|now| was.is_whole_with(now));
         }
     }
+    home
 }
 
 /// Runs one case on this thread alone, as `#[tokio::test]` does: the threads of a runtime of many
@@ -707,7 +714,9 @@ fn hold(is_weekly: bool, is_over: bool, turns: Vec<Move>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
-    let case = members_words_stand(is_weekly, is_over, turns);
+    let case = async {
+        members_words_stand(is_weekly, is_over, turns).await;
+    };
     runtime.unwrap().block_on(case);
 }
 
@@ -717,9 +726,24 @@ fn cases() -> u32 {
     asked.map_or(10, |cases| cases.parse().unwrap())
 }
 
+/// The file of the seeds that one test found. By default the tests of a source file share one, and each
+/// plays the seeds of all.
+macro_rules! seeds_of {
+    ($test:literal) => {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/proptest-regressions/matching/bill_links/answered/ways/turns/",
+            $test,
+            ".txt"
+        )
+    };
+}
+use seeds_of;
+
 /// A case that fails is made shorter for 5 s at most, unless `PROPTEST_MAX_SHRINK_TIME` asks for
 /// another time: nextest ends a test after 30 s, and what it ends never prints its case and seed.
-fn config() -> Config {
+/// That goes to the file of `seeds`, whose cases are played first.
+fn config(seeds: &'static str) -> Config {
     let config = Config::with_cases(cases());
     let max_shrink_time = match config.max_shrink_time {
         0 => 5_000,
@@ -727,6 +751,7 @@ fn config() -> Config {
     };
     Config {
         max_shrink_time,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(seeds))),
         ..config
     }
 }
@@ -735,25 +760,37 @@ fn config() -> Config {
 // what it rests on. After each of the agent's, every word of the member's is as it was, and so is
 // each bill they answered for, on the day it has since. Four tests, so that they run side by side.
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(config(seeds_of!("monthly")))]
 
     /// The rent is due every month when the turns begin, in November.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_monthly_bills(turns in turns()) {
         hold(false, false, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("settled_monthly")))]
 
     /// The same once November is over and settled.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_settled_monthly_bills(turns in turns()) {
         hold(false, true, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("weekly")))]
 
     /// The rent is due every week when the turns begin, in November.
     #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_weekly_bills(turns in turns()) {
         hold(true, false, turns);
     }
+}
+
+proptest! {
+    #![proptest_config(config(seeds_of!("settled_weekly")))]
 
     /// The same once November is over and settled.
     #[test]

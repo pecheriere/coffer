@@ -3,7 +3,9 @@
 
 use std::cmp::Reverse;
 
-use coffer_store::StoreError;
+use coffer_domain::bills::{BillName, PaymentWords};
+use coffer_domain::transactions::Payee;
+use coffer_store::{BillNameState, StoreError};
 
 use super::*;
 
@@ -45,6 +47,26 @@ pub(super) struct Payments {
     /// The items that somebody said a payment doesn't pay, with the weight of their word. coffer's link
     /// to such an item goes only once the item isn't paused any more, and pays nothing until then.
     refused: BTreeMap<(TransactionId, PlannedItemId), u8>,
+    /// Those that count for nothing for now, of a day to come or on an account that is left out.
+    left_out: BTreeSet<TransactionId>,
+    /// Those that may be duplicates. They pay only what somebody said that they paid: a word on one bill
+    /// has coffer's link of the same payment to another count no more than before.
+    may_be_duplicates: BTreeSet<TransactionId>,
+    /// Those with coffer's link by a name to an item of which no name in force fits them any more. One
+    /// that is only proposed, or refused, is in force nowhere. And those with its link by their amount
+    /// that are filed otherwise than the bill is.
+    nameless: BTreeSet<(TransactionId, PlannedItemId)>,
+}
+
+/// Whether `name` fits any text that the bank wrote of the payment.
+fn is_named(stored: &coffer_store::TransactionRecord, name: &BillName) -> bool {
+    let payee = stored.imported_payee.as_ref().map(Payee::as_str);
+    let shown = PaymentWords::new(payee, Some(stored.raw_description.as_str()));
+    let records = stored.sources.iter().map(|one| {
+        let payee = one.fields.payee.as_ref().map(Payee::as_str);
+        PaymentWords::new(payee, Some(one.fields.description.as_str()))
+    });
+    records.chain([shown]).any(|words| name.fits(&words))
 }
 
 fn weight_of(by: SaidBy) -> u8 {
@@ -89,11 +111,86 @@ impl Payments {
                 Err(error) => panic!("a payment can't be read: {error:?}"),
             }
         }
+        let today = tx.day_of_matching().await.unwrap().unwrap();
+        let (mut left_out, mut may_be_duplicates) = (BTreeSet::new(), BTreeSet::new());
+        for id in all.keys() {
+            let stored = tx.get_transaction(*id).await.unwrap();
+            let account = tx.get_account(stored.account).await.unwrap();
+            if stored.posted_on > today || !account.include_in_forecast {
+                left_out.insert(*id);
+            }
+            if stored.flags.contains(&TransactionFlag::PossibleDuplicate) {
+                may_be_duplicates.insert(*id);
+            }
+        }
+        let mut names = stored.names;
+        names.retain(|one| one.state == BillNameState::Confirmed);
+        let mut nameless = BTreeSet::new();
+        for link in links.iter().filter(|link| is_coffers(link)) {
+            let (id, BillId { item, on }) = (link.transaction, link.bill);
+            let stored = tx.get_transaction(id).await.unwrap();
+            let rests = if link.made_by == LinkMadeBy::Name {
+                let mut of_item = names.iter().filter(|one| one.item == item);
+                of_item.any(|one| is_named(&stored, &one.name))
+            } else {
+                let month = coffer_domain::plan::CalendarMonth::of(on).unwrap();
+                let planned = tx.get_planned_item(item, month).await.unwrap();
+                let category = planned.values_in(month).category;
+                let mut parts = stored.splits.iter();
+                parts.all(|part| part.category == category && part.goal.is_none())
+            };
+            if !rests {
+                nameless.insert((id, item));
+            }
+        }
         Self {
             all,
             links,
             refused,
+            left_out,
+            may_be_duplicates,
+            nameless,
         }
+    }
+
+    /// Whether no name in force of the item of `link`, which rests on one, fits its payment, or whether
+    /// that is filed elsewhere if its amount decided. What it rests on is read with the links, so it is
+    /// asked of those there were before the turn.
+    pub(super) fn is_nameless(&self, link: &BillPaymentRecord) -> bool {
+        self.nameless.contains(&(link.transaction, link.bill.item))
+    }
+
+    /// Whether `link` counts for nothing for now.
+    pub(super) fn is_left_out(&self, link: &BillPaymentRecord) -> bool {
+        let id = &link.transaction;
+        self.left_out.contains(id) || is_coffers(link) && self.may_be_duplicates.contains(id)
+    }
+
+    /// Whether the payment of `link` pays its bill on this day.
+    pub(super) fn pays_now(&self, link: &BillPaymentRecord) -> bool {
+        let payment = self.all.get(&link.transaction);
+        payment.is_some_and(|one| one.is_there) && !self.is_left_out(link)
+    }
+
+    /// The payments linked to `bill` that pay it on this day.
+    pub(super) fn paying(&self, bill: BillId) -> BTreeSet<TransactionId> {
+        let links = self.of(bill).filter(|link| self.pays_now(link));
+        links.map(|link| link.transaction).collect()
+    }
+
+    /// Those linked to `bill` whose links count for nothing for now.
+    pub(super) fn left_out_of(&self, bill: BillId) -> BTreeSet<TransactionId> {
+        let links = self.of(bill).filter(|link| self.is_left_out(link));
+        links.map(|link| link.transaction).collect()
+    }
+
+    /// Whether another payment was merged into it since.
+    pub(super) fn takes_in_another(&self, now: &Self, id: TransactionId) -> bool {
+        let both = self.all.get(&id).zip(now.all.get(&id));
+        both.is_some_and(|(had, has)| {
+            let mut records = has.records.keys();
+            records.any(|name| !had.records.contains_key(name))
+        })
     }
 
     /// Whether nobody of more weight said that the payment of `link` doesn't pay its item.
@@ -225,6 +322,9 @@ impl Payments {
             all: now.all.clone(),
             links,
             refused: now.refused.clone(),
+            left_out: now.left_out.clone(),
+            may_be_duplicates: now.may_be_duplicates.clone(),
+            nameless: now.nameless.clone(),
         }
     }
 }

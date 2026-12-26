@@ -95,12 +95,13 @@ impl Standing {
         let mut waiting = BTreeSet::new();
         for row in &mut payments.rows {
             let payment = row.transaction;
-            let is_marked =
-                std::mem::take(&mut row.may_be_duplicate) || !counted.contains(&payment);
-            if is_marked && !refused.contains(&payment) {
+            // A day that is to come, by another zone or its bank, takes nothing off what it paid.
+            let is_left_out = std::mem::take(&mut row.may_be_duplicate)
+                || !counted.contains(&payment)
+                || row.posted_on > day;
+            if is_left_out && !refused.contains(&payment) {
                 waiting.insert(payment);
             }
-            // Nor does another zone, where its day is to come again, take anything off what it paid.
             row.posted_on = row.posted_on.min(day);
             if let Some(was_minor) = were.get(&payment) {
                 row.amount.minor_units = *was_minor;
