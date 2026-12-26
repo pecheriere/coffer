@@ -42,7 +42,7 @@ pub use matching::{
 };
 pub use may_be::{Candidate, Candidates, MOST_CANDIDATES, NotLinked};
 pub use names::{BillName, BillNameError, MAX_NAME_CHARS, PaymentWords};
-pub use state::{BeforeHistory, Bill, BillState, Bills, ClosedBy, PaidWith};
+pub use state::{BeforeHistory, Bill, BillState, Bills, ClosedBy, LentTo, PaidWith};
 pub use todays::{BudgetsOf, ByTodaysRules, Taken, TakenFromBudgets};
 pub use types::{
     BillAnswer, BillId, BillItem, BillLent, BillLink, BillPayment, BillRefusal, BillSaid,

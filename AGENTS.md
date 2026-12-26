@@ -30,7 +30,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   `book.rs`, `lines.rs` and `cautions.rs` hold the running amounts, the line each
   account, item and goal gets, and what makes the answer provisional; `free_money.rs`
   computes free money per currency from the same pieces, `covers.rs` moves what one bucket or
-  goal covered of another's overspend (the rule is `plan/cover.rs`, its refusals `plan/error.rs`; `covers/needed.rs` says which part
+  goal covered of another's overspend (the rule is `plan/cover.rs`, its refusals `plan/error.rs`; `covers/by_date.rs` holds what a bill lent against its dates one by one, `covers/needed.rs` says which part
   of this month's covers nothing needs any more, `covers/last_month.rs` what last month left of a budget
   that repeats less often than monthly),
   `settled_pools.rs` says what a settled bill leaves its category's budgets, and `projection.rs` the cash

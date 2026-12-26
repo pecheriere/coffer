@@ -3,7 +3,7 @@
 use jiff::civil::{Date, date};
 
 use super::Home;
-use crate::bills::{BillId, BillLent, BillSaid, LinkBasis, PaymentPart};
+use crate::bills::{BillId, BillSaid, LinkBasis, PaymentPart};
 use crate::ids::{CategoryId, TransactionId};
 
 const NOV: Date = date(2026, 11, 1);
@@ -283,10 +283,7 @@ fn ending_a_date_can_put_its_payment_in_question() {
         item: cleaner,
         on: NOV,
     };
-    home.input.lent.push(BillLent {
-        bill,
-        amount_minor: 70,
-    });
+    home.lend(bill, 70);
     let need = |home: &Home| {
         let held: i64 = home.bills().iter().map(|bill| bill.held_minor).sum();
         held + (170 - taken(home)).max(0)
@@ -325,13 +322,11 @@ fn a_bill_that_lent_everything_leaves_the_budget_alone() {
     let mut home = Home::on(date(2026, 11, 10));
     let bill = home.bill(450, &[NOV]);
     home.pay("SHOP", 480, NOV);
-    home.input.lent.push(BillLent {
-        bill: BillId {
-            item: bill,
-            on: NOV,
-        },
-        amount_minor: 450,
-    });
+    let bill = BillId {
+        item: bill,
+        on: NOV,
+    };
+    home.lend(bill, 450);
     assert_eq!(taken(&home), 0);
 }
 

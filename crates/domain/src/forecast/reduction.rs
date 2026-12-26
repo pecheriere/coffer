@@ -36,7 +36,7 @@ use jiff::civil::Date;
 
 use super::bills_paid::paid_by;
 use super::buckets::is_long_budget;
-use super::covers::{CoverMoves, Moves};
+use super::covers::{CoverMoves, Moves, give_back};
 use super::months::MonthsRecord;
 use super::old_rule::budgets_of;
 use super::types::{
@@ -75,6 +75,9 @@ pub(super) struct ItemAdjustment {
     settled_elsewhere: Vec<Date>,
     /// Whether it is a [`KeptItem`]'s, which has no other dates than `bills`.
     is_kept: bool,
+    /// Whether it is a bill's, whose `bills` say what covers took of each. `covered` is then 0: what
+    /// they lent is off what they hold.
+    pub(super) lends_by_date: bool,
     /// What comes off a budget's occurrences this month.
     pub(super) reduced_by: i128,
     /// What spending took off a budget's need. With covers that isn't `reduced_by`: what it was
@@ -266,6 +269,7 @@ pub(super) fn reduce_with(
     };
 
     let (mut by_item, kept) = with_bills(input, &answers);
+    give_back(input, in_month, &kept, &mut by_item)?;
     let Outcome {
         not_seen,
         mut bill_cautions,
@@ -411,12 +415,14 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
             }
         }
         let owed_from = answers.owed_from(id);
+        let lends_by_date = is_bill(item) && answers.lends_by_date();
         by_item.push(ItemAdjustment {
             bills: found,
             last_bill_on,
             owed_from,
             elsewhere,
             settled_elsewhere,
+            lends_by_date,
             ..ItemAdjustment::default()
         });
         for (currency, bills) in others {
@@ -434,6 +440,7 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
                 last_bill_on,
                 owed_from,
                 is_kept: true,
+                lends_by_date,
                 ..ItemAdjustment::default()
             });
         }
@@ -537,6 +544,11 @@ fn record(
         return Ok(());
     }
 
+    // Lent whole, or no longer held, it leaves no gap: there is nothing to ask for, and no spending
+    // still to be found changes what is needed for it.
+    if bill.held_minor == 0 {
+        return Ok(());
+    }
     let held = i128::from(bill.held_minor);
     adjustment.unpaid += held;
     outcome.spending_sensitive_currencies.insert(currency);

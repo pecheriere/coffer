@@ -17,8 +17,8 @@ use crate::bills::matching::judge;
 use crate::bills::may_be::{Candidate, looks_like, may_be_its, why};
 use crate::bills::offers::Offers;
 use crate::bills::{
-    BillLent, BillLink, BillRefusal, BillSaid, BillState, BillUnpaid, Bills, BillsInput,
-    Candidates, LinkBasis, MOST_CANDIDATES, PaymentPart, UnpaidAmount, Weight, match_payments,
+    BillLink, BillRefusal, BillSaid, BillState, BillUnpaid, Bills, BillsInput, Candidates,
+    LinkBasis, MOST_CANDIDATES, PaymentPart, UnpaidAmount, Weight, match_payments,
 };
 use crate::ids::{CategoryId, PlannedItemId};
 use crate::money::{Currency, Money};
@@ -348,7 +348,7 @@ fn household() -> impl Strategy<Value = BillsInput> {
                 }
                 for (item, date, amount_minor) in lent {
                     if let Some(bill) = super::properties::bill_at(&home, item, date) {
-                        home.input.lent.push(BillLent { bill, amount_minor });
+                        home.lend(bill, amount_minor);
                     }
                 }
                 if is_matched {

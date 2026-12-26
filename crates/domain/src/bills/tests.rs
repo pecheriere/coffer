@@ -3,11 +3,11 @@
 use jiff::civil::Date;
 
 use super::{
-    Bill, BillAnswer, BillId, BillItem, BillLink, BillName, BillPayment, BillRefusal, BillSaid,
-    BillUnpaid, Bills, BillsInput, DueDate, LinkBasis, NotLinked, PaymentPart, PaymentWords,
-    Weight, match_payments,
+    Bill, BillAnswer, BillId, BillItem, BillLent, BillLink, BillName, BillPayment, BillRefusal,
+    BillSaid, BillUnpaid, Bills, BillsInput, DueDate, LinkBasis, NotLinked, PaymentPart,
+    PaymentWords, Weight, match_payments,
 };
-use crate::ids::{CategoryId, PlannedItemId, TransactionId};
+use crate::ids::{CategoryId, CoverId, PlannedItemId, TransactionId};
 use crate::money::{Currency, Money};
 
 mod again;
@@ -32,6 +32,21 @@ fn usd(minor_units: i64) -> Money {
     Money {
         minor_units,
         currency: Currency::parse("USD").unwrap(),
+    }
+}
+
+/// What a new cover takes of `bill`, in the currency it has now.
+fn lent(input: &BillsInput, bill: BillId, minor_units: i64) -> BillLent {
+    let items = input.items.iter().filter(|item| item.item == bill.item);
+    let mut dates = items.flat_map(|item| &item.dates);
+    let due = dates.find(|due| due.on == bill.on).unwrap();
+    BillLent {
+        cover: CoverId::new(),
+        bill,
+        amount: Money {
+            minor_units,
+            ..due.amount
+        },
     }
 }
 
@@ -154,6 +169,12 @@ impl Home {
             amount_minor: amount,
             basis: LinkBasis::Member,
         });
+    }
+
+    /// A new cover takes `amount` of `bill`.
+    fn lend(&mut self, bill: BillId, amount: i64) {
+        let lent = lent(&self.input, bill, amount);
+        self.input.lent.push(lent);
     }
 
     /// Adds the links coffer makes, and says how many.

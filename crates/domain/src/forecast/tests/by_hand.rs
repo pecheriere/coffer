@@ -22,12 +22,23 @@ use crate::plan::{CalendarMonth, CoverSource, PlanTier, SettlementKind, Threshol
 mod in_part;
 mod in_part_properties;
 mod kept;
+mod lent;
 mod old_rule_alone;
 
-/// `bills`, which take nothing off budgets, for the readers to take.
+/// `bills`, which take nothing off budgets, for the readers to take. Their covers are an item's as
+/// a whole, as today's rules have them.
 fn handed_in(bills: impl IntoIterator<Item = Bill>) -> BillsSource {
     let bills = Bills::by_todays_rules(bills, TakenFromBudgets::default());
     BillsSource::HandedIn(Arc::new(bills))
+}
+
+/// `input` with `bills` handed in as the stored ones are, which say what covers took of each.
+fn by_date(input: &ForecastInput, bills: Vec<Bill>) -> ForecastInput {
+    let bills = Bills::by_todays_rules(bills, TakenFromBudgets::default()).lending_by_date();
+    ForecastInput {
+        bills: BillsSource::HandedIn(Arc::new(bills)),
+        ..input.clone()
+    }
 }
 
 /// Everything the readers say of one household.
@@ -47,6 +58,11 @@ impl Answers {
             bills: handed_in(bills),
             ..input.clone()
         })
+    }
+
+    /// [`Self::of`], with bills that say what covers took of each.
+    fn by_date(input: &ForecastInput, bills: Vec<Bill>) -> Self {
+        Self::read(&by_date(input, bills))
     }
 
     /// By the bills that `input` says.
@@ -178,7 +194,7 @@ fn bill(
         left_minor,
         is_held: is_open,
         held_minor: left_minor,
-        lent_minor: 0,
+        lent: Vec::new(),
         is_said_owed: false,
         payments: Vec::new(),
         paid_by: paid_by.collect(),

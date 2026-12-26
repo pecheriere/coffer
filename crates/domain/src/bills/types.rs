@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use super::names::{BillName, PaymentWords};
-use crate::ids::{CategoryId, PlannedItemId, TransactionId};
+use crate::ids::{CategoryId, CoverId, PlannedItemId, TransactionId};
 use crate::money::Money;
 use crate::plan::SettlementKind;
 use crate::transactions::string_enum;
@@ -293,9 +293,10 @@ pub struct BillRefusal {
     pub by: Weight,
 }
 
-/// What a cover takes from one bill, in the bill's currency.
+/// What a cover takes from one bill. In another currency than the bill has now, it takes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BillLent {
+    pub cover: CoverId,
     pub bill: BillId,
-    pub amount_minor: i64,
+    pub amount: Money,
 }

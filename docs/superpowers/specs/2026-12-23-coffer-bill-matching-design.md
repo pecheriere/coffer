@@ -539,6 +539,14 @@ more than the date still holds. That is chosen when it is made, and the upgrade 
   paying the bill afterwards takes nothing more back. The freed part goes back, so the bucket it had covered is over again by that
   much, and the answer lists it. Example: the cleaner's 80 on 28 October lent 30 to groceries, and the cleaner ended on
   the 20th. The 80 are no longer owed, 30 of them pay for the groceries, and 50 are newly free.
+- *Each date holds what is left of it, less what it lent, and never below 0. Only then are the dates added up.* The
+  cleaner costs 80 a week, and the later of two open weeks lent 30 to groceries: 80 and 50 are held, 130 in all. Once
+  the later week is paid or skipped, 80 are held for the earlier one. Taking the 30 off the item's sum would hold 50 for
+  a week that still costs 80.
+- *A late date that lent all it had left* needs nothing, so no caution names it as unpaid.
+- *`Bills` is given only what moves.* A cover whose target is gone or may no longer borrow from the bill lends nothing,
+  and the bill holds its money again. Whoever builds `Bills` leaves such a lend out, so that `/bills` and the forecast
+  hold the same (I4). The forecast checks it too.
 
 **One caution.** `bill_unpaid` is one for each item: the number of open dates, the first of them, the amount, how
 much of it is held, how much no longer is, and `may_be_paid_by`. For example "Cleaner: 10 dates since 3 October, 600.

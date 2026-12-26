@@ -21,6 +21,8 @@
 //!   repeats less often than monthly plans its whole period, so it keeps them until that ends.
 //!   Free money and the forecast hold money for one only in the month of its occurrence, so in
 //!   any other month what it gives or gets changes the bucket and not what is held for it.
+//! - **A bill whose dates say what they lent** gives that and no more, and each date holds that much
+//!   less by itself (`by_date.rs`). Today's rules keep a bill's covers for the item as a whole.
 
 use std::collections::BTreeMap;
 
@@ -38,9 +40,13 @@ use crate::plan::{
     CalendarMonth, CoverSource, GoalDraw, PlanDirection, PlanSchedule, PlanTier, may_lend,
 };
 
+mod by_date;
 mod last_month;
 mod needed;
 
+use by_date::{Lent, enter_lent, lent_to_covers};
+
+pub(super) use by_date::give_back;
 pub(super) use last_month::as_last_month_left;
 pub use needed::covers_read_from;
 pub(super) use needed::not_needed;
@@ -112,7 +118,11 @@ impl Moves {
     }
 }
 
-/// A bucket's running amounts, in minor units.
+fn month_of(day: Date) -> Result<CalendarMonth, ForecastError> {
+    CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange)
+}
+
+/// A bucket's running amounts, in minor units, before covers.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Figures {
     pub(super) planned: i128,
@@ -122,6 +132,9 @@ pub(super) struct Figures {
     /// What was planned and will not be spent: a bill paid for less, or skipped.
     saved: i128,
     is_budget: bool,
+    /// What its dates lent, each its own, which [`Moves::out_of`] holds too. None of it is off the
+    /// amounts above yet.
+    lent: Lent,
 }
 
 impl Figures {
@@ -134,6 +147,7 @@ impl Figures {
             over: (spent - planned).max(0),
             saved: 0,
             is_budget: true,
+            lent: Lent::default(),
         }
     }
 
@@ -149,23 +163,33 @@ impl Figures {
             let [cost, spent, left] =
                 [one.cost, one.spent, one.left].map(|money| i128::from(money.minor_units));
             let comes_to = spent + left;
+            let saved = (cost - comes_to).max(0);
             figures.planned += cost;
             figures.spent += spent;
             figures.left += left;
             figures.over += (comes_to - cost).max(0);
-            figures.saved += (cost - comes_to).max(0);
+            figures.saved += saved;
+            if let Some(bill) = one.bill.filter(|_| adjustment.lends_by_date) {
+                figures.lent.add(bill.lent_minor().into(), left, saved);
+            }
         }
         figures
     }
 
-    /// The same after `moves`. What it gave comes first out of what it was given. What it still
-    /// has of that absorbs its excess, and a budget has the rest left to spend, while a bill, which
-    /// needs its unpaid occurrences and no more, has it saved. What it gave past that comes out of
-    /// what was left, then of what it saved, and past both it is over: it spent money that it no
-    /// longer has.
+    /// The same after `moves`. What single dates lent comes off those dates. What it gave as a
+    /// whole comes first out of what it was given. What it still has of that absorbs its excess,
+    /// and a budget has the rest left to spend, while a bill, which needs its unpaid occurrences
+    /// and no more, has it saved. What it gave past that comes out of what was left, then of what
+    /// it saved, and past both it is over: it spent money that it no longer has.
     pub(super) fn after(self, moves: &Moves) -> Self {
-        let kept = (moves.into - moves.out_of).max(0);
-        let gave = (moves.out_of - moves.into).max(0);
+        let (figures, lent) = self.less_lent();
+        figures.after_whole(moves.into, moves.out_of - lent)
+    }
+
+    /// The same once it was given `into` and gave `out_of` as a whole.
+    fn after_whole(self, into: i128, out_of: i128) -> Self {
+        let kept = (into - out_of).max(0);
+        let gave = (out_of - into).max(0);
         let absorbed = kept.min(self.over);
         let extra = kept - absorbed;
         let (more_left, more_saved) = if self.is_budget {
@@ -186,14 +210,17 @@ impl Figures {
 
     /// How much of what it is over by after `moves` one more cover would take off. What it is given
     /// undoes what it gave, last taken first: what it spent and no longer had, which it is over
-    /// by, then what it saved and what it had left, which lower no overspend.
+    /// by, then what it saved and what it had left, which lower no overspend. What single dates lent
+    /// stays with those dates, so nothing it is given undoes that.
     pub(super) fn coverable(self, moves: &Moves) -> i128 {
-        let gave = (moves.out_of - moves.into).max(0);
-        let from_own = gave.min(self.left + self.saved);
+        let (figures, lent) = self.less_lent();
+        let out_of = moves.out_of - lent;
+        let gave = (out_of - moves.into).max(0);
+        let from_own = gave.min(figures.left + figures.saved);
         if from_own > 0 {
             gave - from_own
         } else {
-            self.after(moves).over
+            figures.after_whole(moves.into, out_of).over
         }
     }
 }
@@ -203,7 +230,9 @@ struct Party {
     index: usize,
     is_goal: bool,
     tier: PlanTier,
-    /// What it plans and hasn't given, for a bucket.
+    /// Whether it is a bill whose dates say what they lent, which has nothing else to give.
+    lends_by_date: bool,
+    /// What it plans and hasn't given, for a bucket that gives as a whole.
     room: i128,
     /// The first month whose covers it keeps.
     since: CalendarMonth,
@@ -250,11 +279,13 @@ fn parties<'a>(
             let costs = costs.map(|cost| i128::from(cost.minor_units));
             (costs.sum(), month)
         };
+        let lends_by_date = by_item.get(index).is_some_and(|one| one.lends_by_date);
         let party = Party {
             index,
             is_goal,
             tier: item.tier.unwrap_or(PlanTier::MustPay),
-            room,
+            lends_by_date,
+            room: if lends_by_date { 0 } else { room },
             since,
         };
         parties.insert((id, item.amount.currency), party);
@@ -295,6 +326,7 @@ impl CoverMoves {
         let mut moves = vec![Moves::default(); input.items.len() + kept.len()];
         let mut cautions = Vec::new();
         if input.covers.is_empty() {
+            enter_lent(all_items(input, kept), month, by_item, &mut moves);
             return Ok(Self {
                 month,
                 moves,
@@ -313,11 +345,13 @@ impl CoverMoves {
             .collect();
         // An id is made of the moment it was made at.
         covers.sort_by_key(|cover| (cover.month, cover.id));
-        let this_month = CalendarMonth::of(input.today).map_err(|_| ForecastError::OutOfRange)?;
+        let this_month = month_of(input.today)?;
+        let lent = lent_to_covers(by_item);
         let mut given = Vec::new();
         for cover in covers {
             let finished = cover.month < this_month;
-            let missing = apply(cover, finished, &mut parties, &mut moves);
+            let lent = lent.get(&cover.id).copied().unwrap_or_default();
+            let missing = apply(cover, finished, lent, &mut parties, &mut moves);
             // Nobody can undo a finished month's cover, so there is nothing to say of it.
             let CoverSource::Bucket(from) = cover.from else {
                 continue;
@@ -338,6 +372,7 @@ impl CoverMoves {
                 given.push((*cover, reached));
             }
         }
+        enter_lent(all_items(input, kept), month, by_item, &mut moves);
         Ok(Self {
             month,
             moves,
@@ -383,7 +418,9 @@ impl CoverMoves {
     }
 
     /// Enters in `by_item` what the covers moved, and what that adds to or takes off what each
-    /// item still needs. The answer is what to say of the covers that fall short.
+    /// item still needs. A bill whose dates lent needs nothing entered: that is off what each date
+    /// holds, and what it is given adds nothing to what is left to pay. The answer is what to say
+    /// of the covers that fall short.
     pub(super) fn enter(
         self,
         input: &ForecastInput,
@@ -397,7 +434,7 @@ impl CoverMoves {
                 .moves
                 .get(index)
                 .is_none_or(|moves| moves.into == 0 && moves.out_of == 0);
-            if still {
+            if still || adjustment.lends_by_date {
                 continue;
             }
             if is_stored_budget(item) {
@@ -429,7 +466,15 @@ impl CoverMoves {
 /// With `finished` the cover's month is over. It moved what it did then, so a side that is no longer
 /// in the plan, or whose tier, currency or schedule changed, takes nothing from the other: the
 /// target has all of it, and the source gives no more than it plans now.
-fn apply(cover: &CoverInput, finished: bool, parties: &mut Parties, by_item: &mut [Moves]) -> i128 {
+///
+/// `lent` is what the dates of bills lent it, which [`enter_lent`] enters on their side.
+fn apply(
+    cover: &CoverInput,
+    finished: bool,
+    lent: i128,
+    parties: &mut Parties,
+    by_item: &mut [Moves],
+) -> i128 {
     let amount = i128::from(cover.amount.minor_units).max(0);
     let currency = cover.amount.currency;
     let keeps = |party: &Party| party.is_goal || party.since <= cover.month;
@@ -453,16 +498,20 @@ fn apply(cover: &CoverInput, finished: bool, parties: &mut Parties, by_item: &mu
             }
             Some(source) => {
                 let allowed = finished || to.is_some_and(|(_, tier)| may_lend(source.tier, tier));
-                let taken = if allowed { amount.min(source.room) } else { 0 };
+                let taken = if allowed {
+                    (amount - lent).min(source.room)
+                } else {
+                    0
+                };
                 source.room -= taken;
                 if let Some(moves) = by_item.get_mut(source.index) {
                     moves.out_of += taken;
                     moves.covers.push(cover.id);
                 }
-                if finished { amount } else { taken }
+                if finished { amount } else { lent + taken }
             }
             None if finished => amount,
-            None => 0,
+            None => lent,
         },
     };
     let Some((index, _)) = to else {
@@ -475,7 +524,8 @@ fn apply(cover: &CoverInput, finished: bool, parties: &mut Parties, by_item: &mu
             moves.from_fund += amount;
         }
     }
-    if let Some(target) = parties.get_mut(&(cover.to, currency)) {
+    let target = parties.get_mut(&(cover.to, currency));
+    if let Some(target) = target.filter(|party| !party.lends_by_date) {
         target.room += given;
     }
     amount - given

@@ -4,7 +4,7 @@ use jiff::ToSpan;
 use jiff::civil::{Date, date};
 
 use super::{Home, usd};
-use crate::bills::{BillId, BillLent, BillSaid, BillState, DueDate, LinkBasis, UnpaidAmount};
+use crate::bills::{BillId, BillSaid, BillState, DueDate, LinkBasis, UnpaidAmount};
 use crate::money::{Currency, Money};
 
 const NOV: Date = date(2026, 11, 1);
@@ -161,10 +161,7 @@ fn a_cover_is_taken_off_what_the_date_holds() {
     let mut home = Home::on(date(2026, 11, 10));
     let cleaner = home.bill(80, &[on]);
     let bill = BillId { item: cleaner, on };
-    home.input.lent.push(BillLent {
-        bill,
-        amount_minor: 30,
-    });
+    home.lend(bill, 30);
     let one = home.get(cleaner, on);
     assert_eq!((one.left_minor, one.held_minor), (80, 50));
     // After 60 days nothing is held. "Still owed" then holds the rest less its cover.

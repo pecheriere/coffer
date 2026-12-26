@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use jiff::civil::Date;
 
-use super::{CoverInput, CoverMoves, Figures, Moves, as_last_month_left};
+use super::{CoverInput, CoverMoves, Figures, Moves, as_last_month_left, month_of};
 use crate::forecast::buckets::{long_budgets, long_budgets_spent};
 use crate::forecast::reduction::{Reduction, all_items, is_stored_budget};
 use crate::forecast::{Caution, ForecastError, ForecastInput, ItemInput, LineSource, money};
@@ -48,10 +48,6 @@ pub fn covers_read_from(
         .any(|cover| long.iter().any(|one| one.item == cover.to));
     let first = long.iter().map(|one| one.period.from).min();
     first.filter(|_| is_read).map(month_of).transpose()
-}
-
-fn month_of(day: Date) -> Result<CalendarMonth, ForecastError> {
-    CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange)
 }
 
 /// What to say of the covers of `input.as_of`'s month with a part nothing needs, in the order they
@@ -107,9 +103,10 @@ pub(in crate::forecast) fn not_needed(
         // A longer budget's earlier covers are done: only what it is over by after them is needed.
         let into = of_month(&|cover| cover.to == id);
         // What one gives in a month with nothing held for it comes out of what it had left first,
-        // so only what it gave past that needs a cover.
+        // so only what it gave past that needs a cover. The same goes for a bill whose dates each
+        // lent of their own: what it is given pays for none of that.
         let is_held = !is_stored_budget(item) || !item.occurrences_in(month).is_empty();
-        let out_of = if is_held {
+        let out_of = if is_held && !adjustment.lends_by_date {
             of_month(&|cover| cover.from == CoverSource::Bucket(id))
         } else {
             0

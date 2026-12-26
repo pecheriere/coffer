@@ -366,7 +366,10 @@ fn a_bill_that_lent_needs_what_is_held() {
     let on = date(2026, 11, 20);
     let repair = one_off("Repair", usd(100), on, CategoryId::new());
     let lent = Bill {
-        lent_minor: 30,
+        lent: vec![crate::bills::LentTo {
+            cover: CoverId::new(),
+            amount_minor: 30,
+        }],
         held_minor: 70,
         ..bill(&repair, on, 100, &[], None)
     };

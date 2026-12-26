@@ -31,7 +31,7 @@ fn amounts(line: &ItemLine) -> [i64; 5] {
     parts.map(|money| money.minor_units)
 }
 
-fn line_of(answers: &Answers, name: &str) -> [i64; 5] {
+pub(super) fn line_of(answers: &Answers, name: &str) -> [i64; 5] {
     amounts(super::line(&answers.forecast, name))
 }
 
@@ -51,7 +51,12 @@ fn as_of(on: Date, input: ForecastInput) -> ForecastInput {
 }
 
 /// `amount` that `from` lent to `to` this month.
-fn cover(input: &ForecastInput, from: &ItemInput, to: &ItemInput, amount: Money) -> CoverInput {
+pub(super) fn cover(
+    input: &ForecastInput,
+    from: &ItemInput,
+    to: &ItemInput,
+    amount: Money,
+) -> CoverInput {
     CoverInput {
         id: CoverId::new(),
         month: CalendarMonth::of(input.as_of).unwrap(),
@@ -250,7 +255,10 @@ fn a_cover_and_a_part_payment_each_lower_the_need_once() {
 fn what_a_date_lent_is_covered_and_not_paid() {
     let repair = one_off("Repair", usd(1_000), DEC_10, CategoryId::new());
     let lent = Bill {
-        lent_minor: 200,
+        lent: vec![crate::bills::LentTo {
+            cover: CoverId::new(),
+            amount_minor: 200,
+        }],
         held_minor: 500,
         ..bill(&repair, DEC_10, 1_000, &[300], None)
     };
