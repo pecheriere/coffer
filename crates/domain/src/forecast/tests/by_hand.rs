@@ -23,6 +23,7 @@ mod in_part;
 mod in_part_properties;
 mod kept;
 mod old_rule_alone;
+mod stored;
 
 /// `bills`, which take nothing off budgets, for the readers to take.
 fn handed_in(bills: impl IntoIterator<Item = Bill>) -> BillsSource {

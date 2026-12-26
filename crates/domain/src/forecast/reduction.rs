@@ -34,6 +34,7 @@ use std::sync::Arc;
 use jiff::Span;
 use jiff::civil::Date;
 
+use super::bill_matching::bills_looked_at_from;
 use super::bills_paid::paid_by;
 use super::buckets::is_long_budget;
 use super::covers::{CoverMoves, Moves};
@@ -64,8 +65,9 @@ pub(super) struct Occurrence {
 pub(super) struct ItemAdjustment {
     /// What [`Bills`] says of its dates, by date.
     pub(super) bills: Vec<bills::Bill>,
-    /// The date of the last bill of its item, in whichever input that is. Of a bill or a one-off,
-    /// a later date is to come, and an earlier one that isn't in `bills` is no bill.
+    /// The date of the last bill of its item, in whichever input that is, or the day through which
+    /// [`Bills`] were read if that is later. Of a bill or a one-off, a later date is to come, and an
+    /// earlier one that isn't in `bills` is no bill.
     pub(super) last_bill_on: Option<Date>,
     /// The day from which its item is owed, where [`Bills`] says one: a date before it is no bill.
     pub(super) owed_from: Option<Date>,
@@ -410,6 +412,7 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
             }
         }
         let owed_from = answers.owed_from(id);
+        let last_bill_on = last_bill_on.max(answers.read_through());
         by_item.push(ItemAdjustment {
             bills: found,
             last_bill_on,
@@ -515,12 +518,16 @@ fn record(
         return Ok(());
     }
     let before_history = bill.by_todays_rules.before_history;
-    adjustment.payments.push(OccurrencePayment {
-        on,
-        amount,
-        paid_by: paid_by(bill)?,
-        before_history,
-    });
+    // Bills reach back to their items' first days. Of those before last month only what is still
+    // needed is this forecast's to list.
+    if bill.is_held || on >= bills_looked_at_from(as_of) {
+        adjustment.payments.push(OccurrencePayment {
+            on,
+            amount,
+            paid_by: paid_by(bill)?,
+            before_history,
+        });
+    }
     if before_history {
         let (occurrences, total) = outcome.missing_history.entry(currency).or_default();
         *occurrences = occurrences.saturating_add(1);
@@ -531,7 +538,8 @@ fn record(
     if paid && !due {
         adjustment.paid_ahead.push(on);
     }
-    if paid || !due {
+    // One that nothing is held for any more needs nothing, so it isn't said to.
+    if paid || !due || !bill.is_held {
         return Ok(());
     }
 

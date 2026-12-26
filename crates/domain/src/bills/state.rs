@@ -134,9 +134,28 @@ pub struct Bills {
     spending: Vec<BudgetSpending>,
     not_counted: Vec<LinkNotCounted>,
     taken: TakenFromBudgets,
+    read_through: Option<Date>,
 }
 
 impl Bills {
+    /// These, read for one forecast: they take `taken` off its budgets, and hold every date that is
+    /// a bill through the day `read_through`.
+    pub(crate) fn for_a_forecast(self, taken: TakenFromBudgets, read_through: Date) -> Self {
+        Self {
+            taken,
+            read_through: Some(read_through),
+            ..self
+        }
+    }
+
+    /// The last day through which a date of an item that isn't among these is no bill, whether or
+    /// not the item has a later one here. `None` where nobody said one: then only a date before the
+    /// last bill of its item is none.
+    #[must_use]
+    pub fn read_through(&self) -> Option<Date> {
+        self.read_through
+    }
+
     /// The first day from which `item` is owed, also when it has no bill left: a date before it
     /// owes nothing. `None` for an item that wasn't given, and by today's rules, which keep no such
     /// day.
@@ -169,6 +188,7 @@ impl Bills {
             spending: Vec::new(),
             not_counted: Vec::new(),
             taken,
+            read_through: None,
         }
     }
 
@@ -204,6 +224,7 @@ impl Bills {
             spending: shares.spending(),
             taken: TakenFromBudgets::of_payments(shares.taken()),
             not_counted: book.not_counted,
+            read_through: None,
         }
     }
 
