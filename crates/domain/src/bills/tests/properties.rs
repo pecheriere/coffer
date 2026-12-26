@@ -53,7 +53,7 @@ enum Filed {
     Usual,
     /// In [`other_category`].
     Other,
-    /// Split between the two, a fifth in the usual one.
+    /// Split between the two: a fifth in the usual one, or money given back in either.
     Both,
 }
 
@@ -137,7 +137,13 @@ fn build(items: &[ItemPlan], payments: &[PaymentPlan], on: i64) -> Home {
             Filed::Nowhere => home.file(paid, None),
             Filed::Other => home.file(paid, Some(other_category())),
             Filed::Both => {
-                let usual = plan.amount / 5;
+                // Two in three give half as much back in one category as was paid.
+                let back = plan.amount / 2;
+                let usual = match plan.on % 3 {
+                    0 => plan.amount / 5,
+                    1 => plan.amount + back,
+                    _ => -back,
+                };
                 let parts = &mut home.payment(paid).parts;
                 parts[0].amount_minor = usual;
                 parts.push(PaymentPart {

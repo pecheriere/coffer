@@ -26,7 +26,7 @@ use super::bill_matching::{
     BILL_EARLY_PAYMENT_DAYS, Bill, Matching, Seen, after_refunds, payments_read_from,
 };
 use super::reduction::PoolKey;
-use super::todays_bills::budgets_of;
+use super::todays_bills::{budgets_of, taken_of};
 use super::{ForecastError, ForecastInput, ItemInput, LineSource, SpentTransaction, money};
 use crate::bills::{Taken, TakenFromBudgets};
 use crate::ids::{CategoryId, PlannedItemId};
@@ -198,7 +198,7 @@ pub fn record_months(input: MonthsInput) -> Result<MonthsRecord, ForecastError> 
     if let Some(this_month) = this_month.filter(|_| through == current) {
         let of_month = this_month.spent.into_iter();
         spent.extend(of_month.map(|(key, minor)| ((current, key), minor)));
-        taken = taken.iter().chain(this_month.taken.iter()).collect();
+        taken = taken.then(this_month.taken);
     }
     let seen = bills
         .iter()
@@ -270,7 +270,12 @@ fn spent_and_taken(
         };
         (budgets_of(month, key), taken)
     });
-    (spent, taken.collect())
+    let of_payments = rows.iter().enumerate().filter_map(|(at, row)| {
+        let month = CalendarMonth::of(row.posted_on).ok()?;
+        taken_of(row, paid(at, row)).filter(|_| months.contains(&month))
+    });
+    let taken = TakenFromBudgets::by_todays_rules(taken, of_payments);
+    (spent, taken)
 }
 
 impl MonthsRecord {

@@ -13,7 +13,7 @@ use jiff::civil::{Date, date};
 use super::Home;
 use crate::bills::asked::Asked;
 use crate::bills::book::Book;
-use crate::bills::budgets::spending;
+use crate::bills::budgets::Shares;
 use crate::bills::caution::unpaid;
 use crate::bills::offers::Offers;
 use crate::bills::{BillId, BillLink, Bills, LinkBasis, PaymentPart};
@@ -173,6 +173,6 @@ fn phases(home: &Home) {
     let asked = Asked::new(&offers, &by_id);
     println!("  payments in question {:.1?}", started.elapsed());
     let started = Instant::now();
-    std::hint::black_box(spending(&book, asked));
+    std::hint::black_box(Shares::new(&book, asked).taken());
     println!("  budgets {:.1?}", started.elapsed());
 }

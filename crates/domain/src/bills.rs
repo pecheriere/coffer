@@ -32,7 +32,7 @@ mod types;
 mod ways;
 
 pub use book::{more_than_asked, shares};
-pub use budgets::BudgetSpending;
+pub use budgets::{BudgetSpending, TakenOfPayment};
 pub use caution::{BillUnpaid, UnpaidAmount};
 pub use common_words::{CommonWord, CommonWords, MOST_WORDS, common_words, words_since};
 #[cfg(test)]
@@ -43,7 +43,7 @@ pub use matching::{
 };
 pub use may_be::{Candidate, Candidates, MOST_CANDIDATES, NotLinked};
 pub use names::{BillName, BillNameError, MAX_NAME_CHARS, PaymentWords};
-pub use state::{Bill, BillState, Bills, PaidWith};
+pub use state::{BeforeHistory, Bill, BillState, Bills, ClosedBy, PaidWith};
 pub use todays::{BudgetsOf, ByTodaysRules, Taken, TakenFromBudgets};
 pub use types::{
     BillAnswer, BillId, BillItem, BillLent, BillLink, BillPayment, BillRefusal, BillSaid,

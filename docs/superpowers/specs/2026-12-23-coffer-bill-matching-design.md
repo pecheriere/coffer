@@ -75,6 +75,18 @@ payment take 450 off the budget: 500, never under any reading's need. With sever
 paid by one of them at most, so lowering the ones it lowers most covers every reading. It goes by category because the
 bill may be any one's: a film ticket of 10 is held, and 30 in groceries or 31 in clothes may have paid it. Both take 10.
 
+What a payment paid of each bill comes out of what is filed in that bill's category. Only once every bill has had its
+own does what isn't filed there come out of the payment's other categories. 100 are 50 of groceries and 50 of clothes, and
+paid a grocery bill of 10 and a coat of 40: 40 were spent on groceries and 10 on clothes. A split in question goes the same
+way: 280 of groceries and 200 of clothes may be a grocery bill of 300. The budgets lose 300 of the 480, and the other 180
+come out of the groceries first: 100 of groceries and 200 of clothes. Were it one of several bills, the one that holds least says
+which category is first.
+
+A split can give money back. Groceries of 150 with 50 of clothes taken back are a payment of 100, and may be a bill of
+100. If it was the bill's, no budget has any of it and the groceries' 150 are still needed. So the 150 are lowered to the
+100 that the payment can pay of the bill, and the 50 given back count in full. Once all of a payment is linked, what it
+gave back is no budget's either.
+
 ## 3. Why these signals
 
 - **Payee.** The strongest signal, and unused. A shop's payment isn't the electricity bill, however near the amount.
@@ -232,7 +244,8 @@ and the trigger of migration 0068 exempts that one change. Any other change of a
 another of its records, as it may after an unbinding. So a writer that says nothing never keeps a wrong link. Each link that follows is audited as `bill.link_corrected`.
 
 - **What was taken off is noted before anyone asks whether the bill was paid,** from the payment and its links alone, so it is kept for a bill that has no date for now or whose item can't be read. Whoever reads the bill asks:
-  it was paid if what its payments pay and what banks took off them come to its amount. No more is taken off than the bill costs. It is forgotten once the bill is open for another reason.
+  it was paid if what its payments pay and what banks took off them come to its amount. No more is taken off than the bill costs. It is forgotten once the bill is open for another reason, before the same write has any other payment pay it:
+  500 and 300 of 1,000 are linked to a skipped bill, and the bank makes the 500 300. Somebody says that 100 more paid it, so it isn't skipped any more. Had the bank taken nothing, 900 would be paid: the bill is open and was never paid, and stays so when 251 more are matched with it by the same write.
 - **One sync can take off one payment and add to another.** Of a bill that wasn't paid before, nothing is noted then, as the two together would say that it was: 500 and 300 of 1,000 become 400 and 600, and the bill is paid now, not before.
 - **An approximate bill asks what all its payments pay together.** While that is at least 25% of the bill, the least by which coffer closes one by itself, it stays closed: 700 and 200 of 1,000 paid it, and the 200 become 1. Under it coffer's own links
   are judged again, as those of a new payment, or once the item is taken up again if it is paused. The 25% are of the amount the bill was paid at, whatever is planned since: 300 closed one of 1,000, and once they are 240 it opens, at the 100 or the 1,300 planned now. "That was all of it" stands whatever is left, as it is somebody's word and not the amount's. A bill for which nothing is left of its payments is open, whoever linked them.
@@ -533,7 +546,8 @@ more than the date still holds. That is chosen when it is made, and the upgrade 
 - *The date is paid, skipped, or its 60 days are over:* the cover stays. "Still owed" then holds what is left of the
   bill, less its cover.
 - *The date ends,* by "it ended on this day" or by a schedule that no longer has it, *or its amount falls:* the cover
-  shrinks to what the date still holds. The freed part goes back, so the bucket it had covered is over again by that
+  shrinks to what the date costs now, nothing once it is gone. Of 80 lent by a bill that now costs 50, 50 are lent, and
+  paying the bill afterwards takes nothing more back. The freed part goes back, so the bucket it had covered is over again by that
   much, and the answer lists it. Example: the cleaner's 80 on 28 October lent 30 to groceries, and the cleaner ended on
   the 20th. The 80 are no longer owed, 30 of them pay for the groceries, and 50 are newly free.
 
@@ -565,7 +579,7 @@ in the API. A wrong charge of a quarter of the plan or more closes the bill by i
 
 I5 was tried on its arithmetic, with covers, part payments and dates that end: 400,000 random categories, up to six
 answers in a row each. None failed. The tests of the code have two budgets and payments split between them, and passed
-with 100,000 households each, and I3 with 1,000,000. Six things can raise the need, because they bring something new:
+with 100,000 households each, and I3 with 1,000,000. Seven things can raise the need, because they bring something new:
 
 - "still owed" after the 60 days;
 - any other answer about a bill no longer held;
@@ -577,7 +591,11 @@ with 100,000 households each, and I3 with 1,000,000. Six things can raise the ne
 - "not this payment", when coffer then links it to an older bill. A rent and a roof are both 1,000, the roof is no
   longer held, and 1,000 were paid. If that wasn't the rent, it was the roof. The rent is really still owed, and the
   need goes from 1,000 to 2,000;
-- a date that ends, when its payment is then in question for another bill.
+- a date that ends, when its payment is then in question for another bill;
+- a split that gave money back and is no longer linked whole, because its date ends or a link by hand leaves less of the
+  bill to coffer's own. This raises the need by no more than the split gave back. Groceries of 82 with 27 of clothes
+  taken back are 55, which coffer linked to a bill of 60 by its name. The date ends, so they are spending again, and the
+  clothes have 27 more to spend. Had a person linked them, the date couldn't end (§7).
 
 ## 9. Measured
 

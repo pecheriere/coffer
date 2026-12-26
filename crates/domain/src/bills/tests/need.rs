@@ -2,6 +2,8 @@
 //! payment's raises what the household needs, and before any answer the need is at least that of
 //! every reading in which one payment pays one bill.
 
+use std::collections::BTreeMap;
+
 use jiff::civil::date;
 use proptest::prelude::Strategy;
 use proptest::{collection, option, prop_assert, proptest};
@@ -10,7 +12,7 @@ use super::Home;
 use super::properties::{home, matched, other_category};
 use crate::bills::{
     Bill, BillAnswer, BillId, BillLent, BillLink, BillRefusal, BillSaid, Bills, BillsInput,
-    LinkBasis, Weight,
+    LinkBasis, PaymentPart, Weight,
 };
 use crate::ids::{CategoryId, TransactionId};
 
@@ -26,6 +28,13 @@ fn plus(mut sums: InBudgets, more: InBudgets) -> InBudgets {
         *sum += more;
     }
     sums
+}
+
+/// Takes as much of `linked` out of `part` as it has.
+fn take_out(linked: &mut i64, part: &mut PaymentPart) {
+    let taken = part.amount_minor.max(0).min(*linked);
+    part.amount_minor -= taken;
+    *linked -= taken;
 }
 
 /// A household, two budgets over everything it spends, and what covers did.
@@ -46,9 +55,19 @@ impl Need {
     fn total(&self) -> i64 {
         let bills = self.bills();
         let held: i64 = bills.iter().map(|bill| bill.held_minor).sum();
+        // As the forecast's budgets have it: what was spent in each category, less what bills take.
         let mut spent = [0, 0];
-        for one in bills.spending() {
-            spent[budget_of(one.category)] += one.amount.minor_units;
+        let payments = self.input.payments.iter();
+        for payment in payments.filter(|one| one.posted_on <= self.input.day) {
+            for part in payment.parts.iter().filter(|part| part.category.is_some()) {
+                spent[budget_of(part.category)] += part.amount_minor;
+            }
+        }
+        for one in bills.taken().payments() {
+            spent[budget_of(Some(one.category))] -= one.amount.minor_units;
+        }
+        for one in bills.spending().iter().filter(|one| one.category.is_none()) {
+            spent[budget_of(None)] += one.amount.minor_units;
         }
         held + self.left_after(spent)
     }
@@ -58,26 +77,32 @@ impl Need {
         budgets.map(|(budget, spent)| (budget - spent).max(0)).sum()
     }
 
-    /// What of a payment is linked to nothing, by budget. What it paid comes out of the category
-    /// of a bill it paid first.
+    /// What of a payment is linked to nothing, by budget. What it paid of each bill comes out of
+    /// that bill's category first, and what isn't filed there out of the others. One linked whole
+    /// leaves nothing, given back or not.
     fn rest_by_budget(&self, bills: &Bills, transaction: TransactionId) -> InBudgets {
         let mut payments = self.input.payments.iter();
         let payment = payments.find(|one| one.transaction == transaction).unwrap();
-        let mut linked = payment.amount.minor_units - self.rest_of(bills, transaction);
-        let paid_in = |category| {
-            let mut paid = bills.iter().filter(|bill| {
-                let mut links = bill.payments.iter();
-                links.any(|link| link.transaction == transaction)
-            });
-            paid.any(|bill| bill.category == category)
-        };
+        if self.rest_of(bills, transaction) == 0 {
+            return [0, 0];
+        }
         let mut parts = payment.parts.clone();
-        parts.sort_by_key(|part| (!paid_in(part.category), part.category));
+        parts.sort_by_key(|part| part.category);
+        let mut elsewhere = 0;
+        for bill in bills.iter() {
+            let links = bill.payments.iter();
+            for link in links.filter(|link| link.transaction == transaction) {
+                let mut left = link.amount_minor;
+                for part in parts.iter_mut().filter(|one| one.category == bill.category) {
+                    take_out(&mut left, part);
+                }
+                elsewhere += left;
+            }
+        }
         let mut rest = [0, 0];
-        for part in parts {
-            let taken = linked.min(part.amount_minor);
-            linked -= taken;
-            rest[budget_of(part.category)] += part.amount_minor - taken;
+        for mut part in parts {
+            take_out(&mut elsewhere, &mut part);
+            rest[budget_of(part.category)] += part.amount_minor;
         }
         rest
     }
@@ -101,7 +126,13 @@ impl Need {
         self.input.answers.push(BillAnswer { bill, said });
     }
 
-    /// The date is no longer one of its item's: its cover goes back.
+    /// Then no change of the plan takes its date away (design §7): the payment is unlinked first.
+    fn is_linked_by_hand(&self, bill: BillId) -> bool {
+        let mut links = self.input.links.iter();
+        links.any(|link| link.bill == bill && link.basis.weight() > Weight::Coffer)
+    }
+
+    /// The date is no longer one of its item's: its cover goes back, and so does coffer's link.
     fn end(&mut self, bill: BillId) {
         let mut covers = self.to_budget.iter();
         if let Some(&(_, budget)) = covers.find(|(lent_by, _)| *lent_by == bill) {
@@ -192,6 +223,7 @@ fn answer(need: &Need, kind: usize, place: usize) -> Option<Need> {
         match kind % 3 {
             0 => next.close(bill, BillSaid::PaidAnotherWay),
             1 => next.close(bill, BillSaid::Skipped),
+            _ if need.is_linked_by_hand(bill) => return None,
             _ => next.end(bill),
         }
     } else {
@@ -218,8 +250,70 @@ fn is_shown(bill: &Bill, transaction: TransactionId) -> bool {
     shown.any(|one| one.transaction == transaction)
 }
 
-/// Whether the answer brought one of the new things that may raise the need, as the design lists
-/// them (§8, I5).
+/// A bill of 60 paid under the shop's name with a split: groceries of 82 with 27 of clothes taken
+/// back are 55. Nothing is planned for either budget.
+fn part_paid_with_a_split() -> (Need, TransactionId, BillId) {
+    let on = date(2026, 11, 1);
+    let mut home = Home::on(date(2026, 11, 10));
+    let item = home.named("shop", 60, &[on]);
+    let paid = home.pay("SHOP", 55, on);
+    let parts = &mut home.payment(paid).parts;
+    parts[0].amount_minor = 82;
+    parts.push(PaymentPart {
+        category: Some(other_category()),
+        amount_minor: -27,
+    });
+    let need = Need {
+        input: home.input,
+        budgets: [0, 0],
+        to_budget: Vec::new(),
+    };
+    (need, paid, BillId { item, on })
+}
+
+/// The seventh thing on the design's list. coffer linked those 55 to the bill of 60, whose other 5
+/// are held, and neither budget has any of them. The date ends, so the payment is spending: the
+/// clothes have the 27 back, which are 27 to spend. That is all the need may rise by.
+#[test]
+fn ending_a_date_can_give_a_budget_back_what_its_payment_gave_back() {
+    let (mut need, _, bill) = part_paid_with_a_split();
+    need.input = matched(need.input);
+    assert_eq!(need.total(), 5);
+    let ended = answer(&need, 2, 0).unwrap();
+    assert_eq!(ended.bills().get(bill), None);
+    assert_eq!(ended.total(), 27);
+    let (before, after) = (need.bills(), ended.bills());
+    assert!(!brings_something_new(&before, &after));
+    assert_eq!(given_back_again(&before, &after), 27);
+}
+
+/// If a person linked them, the date can't end (§7).
+#[test]
+fn a_date_with_a_link_by_hand_does_not_end() {
+    let (mut need, paid, bill) = part_paid_with_a_split();
+    need.link(paid, bill);
+    assert_eq!(need.total(), 5);
+    assert!(answer(&need, 2, 0).is_none());
+}
+
+/// What splits gave back that bills took and budgets have again, as the payment is no longer linked
+/// whole: the need may rise by as much.
+/// `ending_a_date_can_give_a_budget_back_what_its_payment_gave_back` has the amounts.
+fn given_back_again(before: &Bills, after: &Bills) -> i64 {
+    let back = |bills: &Bills| -> BTreeMap<(TransactionId, CategoryId), i64> {
+        let taken = bills.taken().payments().iter();
+        let back = taken.filter(|one| one.amount.minor_units < 0);
+        back.map(|one| ((one.transaction, one.category), -one.amount.minor_units))
+            .collect()
+    };
+    let still = back(after);
+    let again = back(before).into_iter();
+    let again = again.filter(|(of, _)| !still.contains_key(of));
+    again.map(|(_, minor)| minor).sum()
+}
+
+/// Whether the answer brought one of the other new things that may raise the need, as the design
+/// lists them (§8, I5).
 fn brings_something_new(before: &Bills, after: &Bills) -> bool {
     let was_linked = |transaction| {
         let mut links = before.iter().flat_map(|one| &one.payments);
@@ -341,9 +435,11 @@ proptest! {
     ) {
         let mut now = need;
         for (kind, place) in answers {
-            let Some(next) = answer(&now, kind, place) else { break };
-            let is_new = brings_something_new(&now.bills(), &next.bills());
-            prop_assert!(is_new || next.total() <= now.total(), "answer {kind}: {now:?} -> {next:?}");
+            let Some(next) = answer(&now, kind, place) else { continue };
+            let (before, after) = (now.bills(), next.bills());
+            let is_new = brings_something_new(&before, &after);
+            let most = now.total() + given_back_again(&before, &after);
+            prop_assert!(is_new || next.total() <= most, "answer {kind}: {now:?} -> {next:?}");
             now = next;
         }
     }

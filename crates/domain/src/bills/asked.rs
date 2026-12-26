@@ -24,10 +24,19 @@ pub(super) fn pool(paid: &Paid<'_>, category: Option<CategoryId>) -> Pool {
     (category, payment.amount.currency, month)
 }
 
+/// What a payment in question is lowered to, and in which category first. Of bills that hold as
+/// little, it is the first by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LeastHeld {
+    pub minor: i128,
+    /// That of the bill.
+    pub category: Option<CategoryId>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Asked {
-    /// For the place of each, the least that a held bill it may be still holds.
-    pub least_held: BTreeMap<usize, i128>,
+    /// For the place of each, the held bill it may be that still holds least.
+    pub least_held: BTreeMap<usize, LeastHeld>,
     /// How many held bills those of each pool may be.
     pub bills_in: BTreeMap<Pool, usize>,
 }
@@ -69,6 +78,7 @@ impl Asked {
                 });
             }
         }
+        // Equal ones stay in the order of their ids.
         held.sort_by_key(|one| one.held);
         Self {
             least_held: least_held(offers, &held),
@@ -79,7 +89,7 @@ impl Asked {
 
 /// `held` begin with the one that holds least, so each payment is that of the first it may be and is
 /// not looked at again, but for once on each other shelf that has it.
-fn least_held(offers: &Offers<'_, '_>, held: &[HeldBill<'_, '_>]) -> BTreeMap<usize, i128> {
+fn least_held(offers: &Offers<'_, '_>, held: &[HeldBill<'_, '_>]) -> BTreeMap<usize, LeastHeld> {
     let book = offers.book;
     let mut least = BTreeMap::new();
     let shelves = offers.shelves.filed.iter();
@@ -90,8 +100,13 @@ fn least_held(offers: &Offers<'_, '_>, held: &[HeldBill<'_, '_>]) -> BTreeMap<us
     let mut done: BTreeMap<(PlannedItemId, Currency), usize> = BTreeMap::new();
     for one in held {
         let (item, currency) = (one.bill.item.item, one.currency());
+        let category = one.bill.due.category;
+        let its = LeastHeld {
+            minor: one.held,
+            category,
+        };
         let amounts = about(one.bill.left());
-        for filed in partly_in(currency, one.bill.due.category) {
+        for filed in partly_in(currency, category) {
             let Some(left) = left.get_mut(&filed) else {
                 continue;
             };
@@ -99,7 +114,7 @@ fn least_held(offers: &Offers<'_, '_>, held: &[HeldBill<'_, '_>]) -> BTreeMap<us
             while let Some(rank) = left.first(ranks.clone(), one.since) {
                 let at = left.place(rank);
                 if may_be_its(book, &book.payments[at], one.bill) {
-                    least.entry(at).or_insert(one.held);
+                    least.entry(at).or_insert(its);
                     left.remove(rank);
                 }
                 ranks.start = rank + 1;
@@ -109,12 +124,12 @@ fn least_held(offers: &Offers<'_, '_>, held: &[HeldBill<'_, '_>]) -> BTreeMap<us
         if let Some(named) = own.and_then(|own| own.named.get(&currency)) {
             let done = done.entry((item, currency)).or_insert(usize::MAX);
             for &at in named.since(one.since).iter().take_while(|at| *at < done) {
-                least.entry(at).or_insert(one.held);
+                least.entry(at).or_insert(its);
             }
             *done = one.since.min(*done);
         }
         for at in one.linked(book, own) {
-            least.entry(at).or_insert(one.held);
+            least.entry(at).or_insert(its);
         }
     }
     least

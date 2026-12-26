@@ -18,6 +18,7 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use super::capture_logs;
+use super::statement_count::Statement;
 
 /// A hold asked for on the work of one span. Dropping it lets the work go on.
 pub struct StatementHold {
@@ -29,7 +30,8 @@ pub struct StatementHold {
 
 /// Holds the work instrumented with `span` once it has run `statements` statements. Work of
 /// other spans is left alone, so tests running in parallel don't hold each other's. `BEGIN`,
-/// `COMMIT` and `ROLLBACK` are not counted: the library doesn't log them.
+/// `COMMIT` and `ROLLBACK` are not counted, as the library doesn't log them, nor are the settings of
+/// a connection the work opened.
 ///
 /// # Panics
 ///
@@ -98,6 +100,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Holds {
             let Some(hold) = holds.get_mut(&span) else {
                 return;
             };
+            if Statement::asked(event).is_none() {
+                return;
+            }
             hold.statements_left -= 1;
             if hold.statements_left > 0 {
                 return;

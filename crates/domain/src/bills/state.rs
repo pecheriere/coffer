@@ -6,8 +6,8 @@ use jiff::civil::Date;
 
 use super::HELD_DAYS;
 use super::asked::Asked;
-use super::book::{Book, Closed, Standing, days_from};
-use super::budgets::{BudgetSpending, spending};
+use super::book::{Book, Standing, days_from};
+use super::budgets::{BudgetSpending, Shares};
 use super::caution::{BillUnpaid, unpaid};
 use super::may_be::Candidates;
 use super::offers::Offers;
@@ -25,11 +25,29 @@ pub enum BillState {
     Skipped,
 }
 
+/// What closed a bill. Having a payment doesn't: 60 of 100 paid leave it open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedBy {
+    /// Payments that add up to all it asks. Today's rules take one that fits it for all of it.
+    FullPayment,
+    /// A payment of less, since the bill is approximate or was when the payment was linked.
+    ApproximatePayment,
+    /// Payments of less, of which somebody said that they were all of it.
+    SaidPaidInFull,
+    /// Somebody's word that it was paid in a way coffer doesn't see, whatever payments paid of it.
+    SaidPaidAnotherWay,
+    SaidSkipped,
+    /// Its day is over, and nobody can see its item's payments here. Nobody spoke of this bill.
+    PaidOutside,
+}
+
 /// One date of an item, on the day asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bill {
     pub id: BillId,
     pub state: BillState,
+    /// `None` while it is to come or open, and only then.
+    pub closed_by: Option<ClosedBy>,
     pub amount: Money,
     pub category: Option<CategoryId>,
     /// Its amount is only about what will be paid, so one payment pays it whole.
@@ -44,11 +62,16 @@ pub struct Bill {
     pub is_held: bool,
     /// What is held: what is left, less what a cover took. 0 when it isn't held.
     pub held_minor: i64,
+    /// What covers took of it, already off `held_minor`. A cover stays once the bill is closed or
+    /// no longer held, so it may be more than is left. 0 by today's rules, whose covers are an
+    /// item's and not a date's.
+    pub lent_minor: i64,
     /// Somebody said it is still owed, so it isn't asked about again.
     pub is_said_owed: bool,
     /// The links that count, in a fixed order. Today's rules make none.
     pub payments: Vec<BillLink>,
-    /// What paid it, by whichever rules.
+    /// What payments paid of it, by whichever rules. It says nothing of whether that is all:
+    /// `closed_by` does.
     pub paid_by: Vec<PaidWith>,
     /// The payments that may be its own.
     pub may_be_paid_by: Candidates,
@@ -63,24 +86,40 @@ pub struct PaidWith {
     pub amount_minor: i64,
 }
 
+/// A date of an item from before the history began: it owes nothing, whether or not a payment is
+/// linked to it. By today's rules it is in [`Bills::iter`] too, marked
+/// [`before_history`](ByTodaysRules::before_history), so whoever reads both leaves out one of the
+/// two. By the new ones it is only here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeforeHistory {
+    pub bill: BillId,
+    /// What the plan asked for.
+    pub amount: Money,
+}
+
 impl Bill {
-    /// Whether payments close it: they are all that it asks, or a part of it that its mark, or what
-    /// was `said` of it, makes all.
+    /// Whether payments close it, by whichever rules made it: they do by themselves, as `closed_by`
+    /// says, or are a part of it that what was `said` of it makes all.
     #[must_use]
     pub fn is_closed_by_payments(&self, said: Option<BillSaid>) -> bool {
-        let is_all = self.is_approximate
-            || said == Some(BillSaid::PaidInFull)
-            || self.payments.iter().any(|link| link.closes);
-        self.paid_minor > 0 && (is_all || self.paid_minor >= self.amount.minor_units)
+        let by_themselves = matches!(
+            self.closed_by,
+            Some(ClosedBy::FullPayment | ClosedBy::ApproximatePayment)
+        );
+        by_themselves || said == Some(BillSaid::PaidInFull) && self.paid_minor > 0
     }
 
-    /// How somebody's word closed it, when no payment did.
+    /// How somebody's word about this bill settled it, whatever payments paid of it before. One
+    /// that is only paid outside coffer isn't settled: nobody spoke of it.
     #[must_use]
     pub fn closed_by_word(&self) -> Option<SettlementKind> {
-        match self.state {
-            BillState::Skipped => Some(SettlementKind::Skipped),
-            BillState::Paid if self.paid_by.is_empty() => Some(SettlementKind::Paid),
-            BillState::Paid | BillState::Open | BillState::ToCome => None,
+        match self.closed_by? {
+            ClosedBy::SaidPaidAnotherWay => Some(SettlementKind::Paid),
+            ClosedBy::SaidSkipped => Some(SettlementKind::Skipped),
+            ClosedBy::FullPayment
+            | ClosedBy::ApproximatePayment
+            | ClosedBy::SaidPaidInFull
+            | ClosedBy::PaidOutside => None,
         }
     }
 }
@@ -89,6 +128,7 @@ impl Bill {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bills {
     by_id: BTreeMap<BillId, Bill>,
+    before_history: Vec<BeforeHistory>,
     unpaid: Vec<BillUnpaid>,
     spending: Vec<BudgetSpending>,
     not_counted: Vec<LinkNotCounted>,
@@ -99,13 +139,22 @@ impl Bills {
     /// What today's rules say (step 7 of the design's plan), until [`Bills::new`] takes over in
     /// step 9. Of the bills it holds only those that these rules look at or that somebody
     /// settled: any other is still to come. They have no links and no cautions of their own, and
-    /// say what bills take off budgets in [`Bills::taken`], so the other answers are empty.
+    /// what payments take off budgets isn't worked out, only what bills take ([`Bills::taken`]),
+    /// so the other answers are empty.
     pub(crate) fn by_todays_rules(
         bills: impl IntoIterator<Item = Bill>,
         taken: TakenFromBudgets,
     ) -> Self {
+        let by_id: BTreeMap<_, _> = bills.into_iter().map(|bill| (bill.id, bill)).collect();
+        let before = by_id.values();
+        let before = before.filter(|bill| bill.by_todays_rules.before_history);
+        let before_history = before.map(|bill| BeforeHistory {
+            bill: bill.id,
+            amount: bill.amount,
+        });
         Self {
-            by_id: bills.into_iter().map(|bill| (bill.id, bill)).collect(),
+            before_history: before_history.collect(),
+            by_id,
             unpaid: Vec::new(),
             spending: Vec::new(),
             not_counted: Vec::new(),
@@ -135,13 +184,14 @@ impl Bills {
             })
             .collect();
         let unpaid = unpaid(&mut offers, &by_id, input.day);
-        let spending = spending(&book, Asked::new(&offers, &by_id));
+        let shares = Shares::new(&book, Asked::new(&offers, &by_id));
         Self {
             by_id,
+            before_history: before_history(input),
             unpaid,
-            spending,
+            spending: shares.spending(),
+            taken: TakenFromBudgets::of_payments(shares.taken()),
             not_counted: book.not_counted,
-            taken: TakenFromBudgets::default(),
         }
     }
 
@@ -152,11 +202,19 @@ impl Bills {
         self.by_id.range(dates).map(|(_, bill)| bill)
     }
 
-    /// What bills take off budgets by today's rules. Empty by the new ones, which say it in
-    /// [`Bills::spending`].
+    /// What bills take off budgets: what they were paid with and, of payments in question, what
+    /// rule 7 leaves out. By today's rules, what those take. A payment linked to a date from before
+    /// the history, or that is gone, is taken too: somebody said that it was for a bill.
     #[must_use]
     pub fn taken(&self) -> &TakenFromBudgets {
         &self.taken
+    }
+
+    /// The dates read that are from before the history began, by item and then date: before an
+    /// item's `owed_from`, or by today's rules before the first transaction.
+    #[must_use]
+    pub fn before_history(&self) -> &[BeforeHistory] {
+        &self.before_history
     }
 
     /// Every bill, by item and then date.
@@ -205,6 +263,22 @@ impl Bills {
     }
 }
 
+fn before_history(input: &BillsInput) -> Vec<BeforeHistory> {
+    let of_items = input.items.iter().flat_map(|item| {
+        let before = item.dates.iter().filter(|due| due.on < item.owed_from);
+        before.map(|due| BeforeHistory {
+            bill: BillId {
+                item: item.item,
+                on: due.on,
+            },
+            amount: due.amount,
+        })
+    });
+    let mut dates: Vec<_> = of_items.collect();
+    dates.sort_by_key(|one| one.bill);
+    dates
+}
+
 /// For each item, its latest date paid by a payment with one of its names: a date before it that
 /// is still open was missed, since coffer does see this biller's payments (rule 2).
 fn seen_until(book: &Book<'_>) -> BTreeMap<PlannedItemId, Date> {
@@ -231,12 +305,15 @@ fn read(
 ) -> Bill {
     let book = offers.book;
     let age = days_from(bill.due.on, day);
-    let state = match bill.closed() {
-        Some(Closed::Paid) => BillState::Paid,
-        Some(Closed::Skipped) => BillState::Skipped,
+    // One paid outside counts until its day and is never asked about after it.
+    let is_over_outside = bill.is_outside() && age > 0;
+    let closed_by = bill
+        .closed()
+        .or_else(|| is_over_outside.then_some(ClosedBy::PaidOutside));
+    let state = match closed_by {
+        Some(ClosedBy::SaidSkipped) => BillState::Skipped,
+        Some(_) => BillState::Paid,
         None if age < 0 => BillState::ToCome,
-        // It counts until its day and is never asked about after it.
-        None if bill.is_outside() && age > 0 => BillState::Paid,
         None => BillState::Open,
     };
     let is_said_owed = bill.said == Some(BillSaid::StillOwed);
@@ -245,8 +322,10 @@ fn read(
         BillState::Open => age < HELD_DAYS || is_said_owed || is_seen || bill.item.matching_failed,
         BillState::Paid | BillState::Skipped => false,
     };
-    let is_unpaid = matches!(state, BillState::ToCome | BillState::Open);
-    let unpaid = if is_unpaid { bill.left() } else { 0 };
+    // A date lends no more than it costs now, whatever was paid of it: if its amount fell, what a
+    // cover took beyond that isn't there to lend.
+    let lent = lent.min(bill.amount());
+    let unpaid = if closed_by.is_none() { bill.left() } else { 0 };
     let held = if is_held { (unpaid - lent).max(0) } else { 0 };
     let paid_by = bill.links.iter().filter_map(|link| {
         Some(PaidWith {
@@ -260,6 +339,7 @@ fn read(
         by_todays_rules: ByTodaysRules::default(),
         id: bill.id(),
         state,
+        closed_by,
         amount: bill.due.amount,
         category: bill.due.category,
         is_approximate: bill.due.is_approximate,
@@ -267,6 +347,7 @@ fn read(
         left_minor: to_minor(unpaid),
         is_held,
         held_minor: to_minor(held),
+        lent_minor: to_minor(lent),
         is_said_owed,
         payments: bill.links.clone(),
         may_be_paid_by: offers.of(&[bill]),

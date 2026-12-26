@@ -11,7 +11,7 @@ use proptest::{collection, option, prop_assert_eq, proptest};
 
 use super::Home;
 use super::properties::{day, other_category};
-use crate::bills::asked::{Asked, pool};
+use crate::bills::asked::{Asked, LeastHeld, pool};
 use crate::bills::book::{Book, Standing};
 use crate::bills::matching::judge;
 use crate::bills::may_be::{Candidate, looks_like, may_be_its, why};
@@ -80,11 +80,16 @@ fn candidates(book: &Book<'_>, bills: &[&Standing<'_>]) -> Candidates {
 fn asked(book: &Book<'_>, bills: &Bills) -> Asked {
     let mut asked = Asked::default();
     for bill in bills.iter().filter(|bill| bill.is_held) {
-        let held = i128::from(bill.held_minor);
+        let held = LeastHeld {
+            minor: i128::from(bill.held_minor),
+            category: bill.category,
+        };
         let mut pools = BTreeSet::new();
         for at in may_be(book, &book.bills[&bill.id]) {
             let known = asked.least_held.entry(at).or_insert(held);
-            *known = held.min(*known);
+            if held.minor < known.minor {
+                *known = held;
+            }
             let paid = &book.payments[at];
             let parts = paid.payment.parts.iter();
             pools.extend(parts.map(|part| pool(paid, part.category)));

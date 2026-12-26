@@ -9,7 +9,6 @@
 mod decided;
 mod reads;
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -22,14 +21,14 @@ use coffer_server::ledger::Ledger;
 use coffer_server::ledger::transactions::TransactionQueryInput;
 use coffer_server::secrets::SecretToken;
 use coffer_server::testkit::{
-    TestServer, captured_log_text, hold_after_statements, log_marker, session_of, unlimited_areas,
+    Statements, TestServer, captured_log_text, count_statements, log_marker, session_of,
+    unlimited_areas,
 };
 use coffer_store::PageRequest;
 use http_body_util::BodyExt as _;
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
-use tracing::Instrument as _;
 
 use super::{PATH, X, Y, agent, give, if_said, list, of, person, said};
 
@@ -569,24 +568,6 @@ async fn an_agent_reads_the_path_of_an_unchecked_address_nowhere() {
     assert!(!log.contains("private-path"), "the log holds the path");
 }
 
-/// How many statements `work` runs.
-async fn statements(work: impl AsyncFn()) -> usize {
-    let mut run = 0;
-    loop {
-        let span = tracing::info_span!("counted");
-        let hold = hold_after_statements(&span, NonZeroUsize::new(run + 1).unwrap());
-        let reached = tokio::select! {
-            biased;
-            () = hold.reached() => true,
-            () = work().instrument(span.clone()) => false,
-        };
-        if !reached {
-            return run;
-        }
-        run += 1;
-    }
-}
-
 /// Every transaction.
 fn query() -> TransactionQueryInput {
     TransactionQueryInput {
@@ -613,19 +594,25 @@ fn query() -> TransactionQueryInput {
 async fn a_purchase_without_orders_costs_no_more_statements() {
     let world = world().await;
     let id = world.purchase().await;
-    let one = async || {
-        let read = world.ledger.get_transaction(&world.alice, id).await;
-        read.unwrap();
-    };
     let page = async || {
-        let read = world.ledger.list_transactions(&world.alice, query()).await;
+        let reading = world.ledger.list_transactions(&world.alice, query());
+        let (read, asked) = count_statements(reading).await;
         read.unwrap();
+        asked
     };
-    let without = (statements(one).await, statements(page).await);
-    assert_eq!(without, (6, 6), "without orders");
+    let reading = world.ledger.get_transaction(&world.alice, id);
+    let (read, one) = count_statements(reading).await;
+    read.unwrap();
+    let without = page().await;
+    for (what, asked) in [("one", &one), ("a page", &without)] {
+        let all = asked.beyond(&Statements::default());
+        assert_eq!(asked.ran, 6, "{what} without orders:{all}");
+    }
     for _ in 0..3 {
         let id = world.purchase().await;
         assert_eq!(world.send(id, &[X]).await.0, 200);
     }
-    assert_eq!(statements(page).await, without.1 + 1, "one read for a page");
+    let with = page().await;
+    let more = with.beyond(&without);
+    assert_eq!(with.ran, without.ran + 1, "one read for a page:{more}");
 }

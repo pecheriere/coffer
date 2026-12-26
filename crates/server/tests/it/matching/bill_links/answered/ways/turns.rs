@@ -724,11 +724,25 @@ fn cases() -> u32 {
     asked.map_or(10, |cases| cases.parse().unwrap())
 }
 
+/// A case that fails is made shorter for 5 s at most, unless `PROPTEST_MAX_SHRINK_TIME` asks for
+/// another time: nextest ends a test after 30 s, and what it ends never prints its case and seed.
+fn config() -> Config {
+    let config = Config::with_cases(cases());
+    let max_shrink_time = match config.max_shrink_time {
+        0 => 5_000,
+        asked => asked,
+    };
+    Config {
+        max_shrink_time,
+        ..config
+    }
+}
+
 // A member and an agent take turns in every way there is to say something of a bill or to change
 // what it rests on. After each of the agent's, every word of the member's is as it was, and so is
 // each bill they answered for, on the day it has since. Four tests, so that they run side by side.
 proptest! {
-    #![proptest_config(Config::with_cases(cases()))]
+    #![proptest_config(config())]
 
     /// The rent is due every month when the turns begin, in November.
     #[test]

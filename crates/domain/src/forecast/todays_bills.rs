@@ -26,10 +26,11 @@ use super::types::{
     Caution, ForecastError, ForecastInput, ItemInput, LineSource, SpentTransaction,
 };
 use crate::bills::{
-    self, BillId, BillState, Bills, BudgetsOf, ByTodaysRules, Candidates, PaidWith, Taken,
-    TakenFromBudgets,
+    self, BillId, BillState, Bills, BudgetsOf, ByTodaysRules, Candidates, ClosedBy, PaidWith,
+    Taken, TakenFromBudgets, TakenOfPayment,
 };
 use crate::ids::PlannedItemId;
+use crate::money::Money;
 use crate::plan::{CalendarMonth, SettlementKind};
 
 /// The answer, and what the rules worked it out from.
@@ -83,9 +84,8 @@ pub(super) fn read(
             (&input.spent_transactions, matching, taken)
         }
         Some(record) => {
-            let of_month = record.taken.iter().filter(|(of, _)| of.month == in_month);
             let matching = record.matching(&looked_at, &input.items, input.as_of);
-            (&record.rows, matching, of_month.collect())
+            (&record.rows, matching, record.taken.in_month(in_month))
         }
     };
     let settled = input.items.iter().flat_map(settled_bills);
@@ -147,6 +147,12 @@ fn bill_of(item: PlannedItemId, input: &ItemInput, on: Date, state: BillState) -
     bills::Bill {
         id: BillId { item, on },
         state,
+        closed_by: match state {
+            BillState::Paid => Some(ClosedBy::SaidPaidAnotherWay),
+            BillState::Skipped => Some(ClosedBy::SaidSkipped),
+            BillState::ToCome | BillState::Open => None,
+        },
+        lent_minor: 0,
         amount: input.amount,
         category: input.category,
         is_approximate: false,
@@ -195,6 +201,7 @@ fn unsettled(
     };
     let plain = bill_of(id, item, bill.on, state);
     bills::Bill {
+        closed_by: paid_by.map(|_| ClosedBy::FullPayment),
         paid_minor: paid_by.map_or(0, |paid| paid.amount_minor),
         paid_by: paid_by.into_iter().collect(),
         is_held: plain.is_held && !bill.before_history,
@@ -329,8 +336,27 @@ impl MonthSpent<'_> {
             };
             (budgets_of(month, key), taken)
         });
-        taken.collect()
+        let rows = matching.taken.iter().filter_map(|(&at, &minor)| {
+            let row = self.input.spent_transactions.get(at)?;
+            taken_of(row, minor).filter(|one| self.days.contains(&one.posted_on))
+        });
+        TakenFromBudgets::by_todays_rules(taken, rows)
     }
+}
+
+/// What a bill took of `row`, unless it is nothing.
+pub(super) fn taken_of(row: &SpentTransaction, minor: i128) -> Option<TakenOfPayment> {
+    let amount = Money {
+        // No more than the transaction's own amount.
+        minor_units: i64::try_from(minor).ok().filter(|minor| *minor != 0)?,
+        currency: row.currency,
+    };
+    Some(TakenOfPayment {
+        transaction: row.transaction,
+        posted_on: row.posted_on,
+        category: row.category,
+        amount,
+    })
 }
 
 pub(super) fn budgets_of(month: CalendarMonth, (category, currency): PoolKey) -> BudgetsOf {

@@ -285,6 +285,14 @@ fn is_closed_by_a_word(bill: &Bill) -> bool {
     said == "skipped" || said == "paid_another_way"
 }
 
+/// Whether somebody's word on `bill`, that of `on`, or on its item may close it, whatever pays it.
+fn is_closed_by_word(on: Date, bill: &Bill, is: &State) -> bool {
+    !bill.shown["answer"].is_null()
+        || !is.said["ended"].is_null()
+        // Said from a later day on, it is no word on this bill.
+        || !is.said["paid_outside"].is_null() && day(&is.said["paid_outside"]["from"]) <= on
+}
+
 fn costs(bill: &Bill) -> Amount {
     Amount::of(&bill.shown["amount"])
 }
@@ -417,6 +425,15 @@ impl Corrected {
                 if stood != Paid::Not && held == Paid::Not {
                     kept.off.values_mut().for_each(|off| off.least = 0);
                 }
+                // As by a bank's turn, what was taken off one that this leaves open for more than that is
+                // forgotten before the same turn has another payment pay it (§5).
+                let is_a_plain_turn = !one.is_a_banks() && one.kind != MERGES && !is.is_paused;
+                let closes_for_less = shown.shown["approximate"] == true
+                    || has.of(now).any(|link| link.closes)
+                    || is_closed_by_word(on, shown, is);
+                if held == Paid::Not && is_a_plain_turn && !closes_for_less {
+                    kept.off.clear();
+                }
                 let stood = if held == Paid::Whole {
                     stood
                 } else {
@@ -538,11 +555,7 @@ impl Kept {
         if !is_closed(before) && stood != Paid::Whole {
             return;
         }
-        let is_by_word = !now.shown["answer"].is_null()
-            || !is.said["ended"].is_null()
-            // Said from a later day on, it is no word on this bill.
-            || !is.said["paid_outside"].is_null()
-                && day(&is.said["paid_outside"]["from"]) <= bill.on;
+        let is_by_word = is_closed_by_word(bill.on, now, is);
         // Its payments never came to all of it: one of them closed it as it was approximate. Once
         // nothing is left of them for it, nothing closes it, as if the bank had taken them back.
         let is_nothing_left = pays.values().sum::<i64>() == 0;

@@ -535,6 +535,45 @@ async fn an_answer_waits_on_its_day_while_the_rent_is_a_budget() {
     members_words_stand(false, false, turns).await;
 }
 
+/// The first bill of November costs 1,000, and 500 and 300 are linked to it. Alice settled the month as
+/// skipped, so nothing more is owed. The bank makes the 500 300, and reports 251 of 12 November. Then
+/// Alice says that 100 more paid the bill: it isn't skipped any more, and is open. It was never paid, not
+/// even had the bank taken nothing off: that is 900. So the 200 are forgotten, and the 251 pay some of
+/// the rest as they would of any open bill: 49 are left. As the bill isn't paid, coffer's link of one 300
+/// goes once Alice says that 50 of it paid the storage (§6).
+#[tokio::test]
+async fn what_a_bank_took_off_a_skipped_bill_doesnt_make_it_one_that_was_paid() {
+    let turn = |kind, payment, on| Move {
+        kind,
+        payment,
+        on,
+        by_agent: false,
+    };
+    let (links, plans_1_200, reports_251, by_100) = (0, 13, 40, 3);
+    // The plans are of December's bills: November is over.
+    let plans_800 = || turn(COSTS_ABOUT_WHAT_IS_PAID, 0, 0);
+    let turns = [
+        (plans_800(), "skipped", [1_000, 800, 0]),
+        (turn(bank::CORRECTS, 0, by_100), "skipped", [1_000, 700, 0]),
+        (turn(plans_1_200, 0, 0), "skipped", [1_000, 700, 0]),
+        (plans_800(), "skipped", [1_000, 700, 0]),
+        (turn(bank::CORRECTS, 0, by_100), "skipped", [1_000, 600, 0]),
+        (turn(plans_1_200, 0, 0), "skipped", [1_000, 600, 0]),
+        (turn(reports_251, 2, 0), "skipped", [1_000, 600, 0]),
+        (plans_800(), "skipped", [1_000, 600, 0]),
+        (turn(links, 2, 0), "open", [1_000, 951, 49]),
+        (turn(PAYS_A_PART, 1, 0), "open", [1_000, 651, 349]),
+    ];
+    let home = Household::new(true).await.settled_november().await;
+    for (at, (one, state, amounts)) in turns.iter().enumerate() {
+        home.takes(one).await;
+        let name = format!("turn {at}, of kind {}", one.kind);
+        home.shows(&name, NOVEMBER, state, *amounts).await;
+    }
+    let turns = turns.map(|(one, ..)| one);
+    members_words_stand(true, true, turns.into()).await;
+}
+
 /// Alice says that what paid the rent was all of it, and leaves the account out, so nothing that
 /// counts pays it. An agent says that it is paid outside, before or after that, and takes it back:
 /// the bill may open again, as only the agent had closed it.
