@@ -39,7 +39,8 @@ pub(super) struct Refunds {
     said: Vec<SpentTransaction>,
 }
 
-/// What is filed to goals: all that they spent, and what bills took of it.
+/// What is filed to goals: all that they spent, what no balance shows yet of the payments of bills
+/// included, and what bills took of it.
 pub(super) struct OfGoals<'a> {
     pub(super) payments: &'a [GoalPayment],
     pub(super) taken: &'a [TakenOfGoal],

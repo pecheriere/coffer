@@ -262,8 +262,22 @@ macro_rules! loose_ends {
     };
 }
 
+/// The accounts `a`, with their latest balances in `b`, that may have spent what no balance shows:
+/// see [`NEWER_SPENDING`].
+macro_rules! may_owe_unseen {
+    () => {
+        concat!(
+            "a.include_in_forecast = 1 AND ",
+            spendable!(),
+            " AND ((a.closed_at IS NULL AND b.on_date IS NOT NULL) \
+              OR (a.closed_at IS NOT NULL AND a.liquidity = 'short_term_liability'))"
+        )
+    };
+}
+
 // After the macros above, which they read with.
 mod months;
+mod not_shown;
 mod received;
 
 const LOOSE_ENDS: &str = loose_ends!("");
@@ -399,11 +413,9 @@ const NEWER_SPENDING: &str = concat!(
     " WHERE t.amount_minor < 0 AND t.posted_on <= ?2 \
        AND NOT (t.pending = 1 AND t.flag_source_removed = 1) \
        AND (t.pending = 1 OR t.posted_on > COALESCE(b.on_date, '')) \
-       AND a.include_in_forecast = 1 AND ",
-    spendable!(),
-    " AND ((a.closed_at IS NULL AND b.on_date IS NOT NULL) \
-            OR (a.closed_at IS NOT NULL AND a.liquidity = 'short_term_liability')) \
-     GROUP BY t.currency ORDER BY t.currency"
+       AND ",
+    may_owe_unseen!(),
+    " GROUP BY t.currency ORDER BY t.currency"
 );
 
 fn category_spent_from_row(row: &SqliteRow) -> Result<CategorySpentRow, StoreError> {

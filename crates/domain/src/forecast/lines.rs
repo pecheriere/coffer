@@ -251,7 +251,9 @@ pub(super) fn dated_line(
         counted: money(counted, currency)?,
         goal: None,
         payments: payments.clone(),
-        awaiting_balance: None,
+        awaiting_balance: (!adjustment.not_shown.is_empty())
+            .then(|| money(super::not_shown::sum(&adjustment.not_shown), currency))
+            .transpose()?,
     }))
 }
 
