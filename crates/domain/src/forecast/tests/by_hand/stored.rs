@@ -1,8 +1,6 @@
 //! What a forecast says of the bills as they are stored: [`stored_bills`] builds them, and every
 //! reader takes them. What is expected is worked out by hand from the dates and amounts here.
 
-use std::collections::BTreeSet;
-
 use jiff::ToSpan;
 use jiff::civil::{Date, date};
 
@@ -13,8 +11,8 @@ use crate::bills::{
     BillsInput, ClosedBy, DueDate, LinkBasis, PaymentPart, PaymentWords, SAME_AMOUNT_DAYS,
 };
 use crate::forecast::{
-    BillsSource, CategorySpent, Caution, ForecastError, ForecastInput, ItemInput, SpentTransaction,
-    compute_coming, stored_bills,
+    BesideStoredBills, BillsSource, CategorySpent, Caution, ForecastError, ForecastInput,
+    ItemInput, SpentTransaction, compute_coming, stored_bills,
 };
 use crate::ids::{CategoryId, TransactionId};
 use crate::money::Money;
@@ -22,13 +20,13 @@ use crate::plan::{MonthSpan, PlanTier};
 
 mod lends;
 mod pools;
+mod unreadable;
 mod what_if;
 
 /// A household as the store has it, and the forecast that it asks for.
 pub(super) struct Stored {
     pub(super) bills: BillsInput,
-    /// Those that were paid, whatever their payments pay now.
-    paid_before: BTreeSet<BillId>,
+    pub(super) beside: BesideStoredBills,
     pub(super) forecast: ForecastInput,
 }
 
@@ -45,7 +43,7 @@ impl Stored {
                 refusals: Vec::new(),
                 lent: Vec::new(),
             },
-            paid_before: BTreeSet::new(),
+            beside: BesideStoredBills::default(),
             forecast: ForecastInput {
                 today,
                 as_of: today,
@@ -130,7 +128,7 @@ impl Stored {
     }
 
     pub(super) fn build(&self) -> Result<Bills, ForecastError> {
-        stored_bills(self.bills.clone(), &self.paid_before, &self.forecast)
+        stored_bills(self.bills.clone(), &self.beside, &self.forecast)
     }
 
     /// The forecast's input, with the bills built and the spending of its month added up.
@@ -636,7 +634,7 @@ fn a_bill_whose_payment_was_corrected_goes_on_costing_what_it_did() {
     stored.bill(&[&rent], NOV_1);
     let paid = stored.spend(NOV_9, usd(998), category);
     stored.link(paid, &rent, NOV_10, 998);
-    stored.paid_before.insert(BillId {
+    stored.beside.paid_before.insert(BillId {
         item: id(&rent),
         on: NOV_10,
     });
@@ -774,27 +772,4 @@ fn a_date_that_a_pause_took_costs_nothing() {
     let answers = stored.answers();
     assert_eq!(need(&answers), 0);
     assert_eq!(answers.figures("Fee"), [0, 0, 0, 0]);
-}
-
-/// Nothing can be read of an item but a link of its payment. The plan says what it owes, from last
-/// month on, and what was paid stays paid.
-#[test]
-fn an_item_that_cant_be_read_owes_what_is_planned() {
-    let category = CategoryId::new();
-    let rent = monthly("Rent", usd(1_000), date(2026, 1, 10), category);
-    let mut stored = Stored::on(AS_OF);
-    stored.bill(&[&rent], NOV_1);
-    stored.pay(NOV_9, &rent, NOV_10);
-    let item = &mut stored.bills.items[0];
-    item.dates.clear();
-    item.owed_from = Date::MIN;
-    item.matching_failed = true;
-    assert_eq!(stored.get(&rent, NOV_10).state, BillState::Paid);
-    assert_eq!(stored.get(&rent, date(2026, 10, 10)).held_minor, 1_000);
-    // October's and December's.
-    assert_eq!(need(&stored.answers()), 2_000);
-
-    // One that nothing at all is said of was left out by mistake.
-    stored.bills.items.clear();
-    assert_eq!(stored.build(), Err(ForecastError::IncompleteInput));
 }

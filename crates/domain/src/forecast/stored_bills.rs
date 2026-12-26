@@ -25,34 +25,42 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Span;
 use jiff::civil::Date;
 
-use super::bill_matching::{bills_looked_at_from, payments_read_from};
+use super::bill_matching::payments_read_from;
 use super::reduction::is_bill;
 use super::types::{ForecastError, ForecastInput, ItemInput, LineSource};
 use crate::bills::{
-    Bill, BillId, BillItem, Bills, BillsInput, DueDate, SAME_AMOUNT_DAYS, TakenFromBudgets,
-    TakenOfPayment, closed_bills,
+    Bill, BillId, BillItem, Bills, BillsInput, DueDate, HELD_DAYS, SAME_AMOUNT_DAYS,
+    TakenFromBudgets, TakenOfPayment, closed_bills,
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
-use crate::plan::PlanSchedule;
+use crate::plan::{CalendarMonth, PlanSchedule};
 use refunds::Refunds;
 
 mod refunds;
 
-/// The bills of `input`, at its `as_of`, from what is `stored` of them on its `day`, today. A
-/// hypothetical item has none: nothing is linked to it, and it owes from `as_of`.
-///
-/// `paid_before` are the bills whose amount no change of the plan reaches though `stored` may show
-/// them open: they were paid, and since then a bank corrected their payment, or it doesn't count for
-/// the time being (§5, §7). 998 paid of 1,000 look the same whether or not they were 1,000 once, so
-/// only the caller knows.
+/// What only the store knows of the bills beside [`BillsInput`], and a forecast asks.
+#[derive(Debug, Clone, Default)]
+pub struct BesideStoredBills {
+    /// The bills whose amount no change of the plan reaches though they may show open: they were
+    /// paid, and since then a bank corrected their payment, or it doesn't count for the time being
+    /// (§5, §7). 998 paid of 1,000 look the same whether or not they were 1,000 once.
+    pub paid_before: BTreeSet<BillId>,
+    /// The items with a row that can't be read, so that the dates given of them say nothing. Their
+    /// `owed_from` is [`Date::MIN`] unless that can be read.
+    pub unreadable: BTreeSet<PlannedItemId>,
+}
+
+/// The bills of `input`, at its `as_of`, from what is `stored` of them on its `day`, today, and what
+/// is known `beside` it. A hypothetical item has none: nothing is linked to it, and it owes from
+/// `as_of`.
 ///
 /// # Errors
 /// [`ForecastError::IncompleteInput`] when nothing is stored of one of the plan's bills, or when
-/// `input` lacks what an item was in the month of a bill that money is held for, be it all lent:
-/// its readers would leave that money out.
+/// `input` lacks what an item was in the month of a bill that money is held for, be it all lent, or
+/// of one that nobody can read: its readers would leave that money out.
 pub fn stored_bills(
     mut stored: BillsInput,
-    paid_before: &BTreeSet<BillId>,
+    beside: &BesideStoredBills,
     input: &ForecastInput,
 ) -> Result<Bills, ForecastError> {
     let mut plan: BTreeMap<PlannedItemId, Vec<&ItemInput>> = BTreeMap::new();
@@ -69,9 +77,26 @@ pub fn stored_bills(
 
     let last = input.as_of.max(stored.day);
     let mut kept = closed_bills(&stored);
-    kept.extend(paid_before);
+    kept.extend(&beside.paid_before);
+    let earliest = input.as_of.min(stored.day);
+    for item in &mut stored.items {
+        let Some(spans) = plan.get(&item.item) else {
+            continue;
+        };
+        if beside.unreadable.contains(&item.item) {
+            let links = stored.links.iter().map(|link| link.bill);
+            let named = links.chain(stored.answers.iter().map(|answer| answer.bill));
+            let named = named.filter(|bill| bill.item == item.item);
+            owe_in_doubt(item, named.map(|bill| bill.on).min(), earliest);
+            let since = CalendarMonth::of(item.owed_from).map_err(|_| ForecastError::OutOfRange)?;
+            let mut from = spans.iter().map(|span| span.in_force.from);
+            if !from.any(|from| from.is_none_or(|from| from <= since)) {
+                return Err(ForecastError::IncompleteInput);
+            }
+        }
+    }
     let mut read = Read {
-        as_of: input.as_of,
+        beside,
         today: stored.day,
         through: last.saturating_add(Span::new().days(SAME_AMOUNT_DAYS)),
         kept,
@@ -106,9 +131,20 @@ pub fn stored_bills(
     Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
 }
 
+/// Has `item`, of which no date can be read, owe since the earliest day that it may: 60 days before
+/// `day`, as long as any open bill is held, or the first day that a link or an answer names, `first`,
+/// if that is before. Its open bills are held however old they are (§5).
+fn owe_in_doubt(item: &mut BillItem, first: Option<Date>, day: Date) {
+    item.matching_failed = true;
+    if item.owed_from == Date::MIN {
+        let held_from = day.saturating_sub(Span::new().days(HELD_DAYS - 1));
+        item.owed_from = first.map_or(held_from, |first| first.min(held_from));
+    }
+}
+
 /// How the dates of every item are read.
-struct Read {
-    as_of: Date,
+struct Read<'a> {
+    beside: &'a BesideStoredBills,
     today: Date,
     /// The last day whose dates are given to [`Bills`].
     through: Date,
@@ -121,21 +157,16 @@ struct Read {
     taken_days: BTreeSet<BillId>,
 }
 
-impl Read {
+impl Read<'_> {
     /// Gives `item` the dates that are its bills beside the plan of `spans`, the inputs that the
     /// forecast has of it.
     fn plan(&mut self, item: &mut BillItem, spans: &[&ItemInput]) {
-        // Of one whose rows can't be read no date is known, so the plan says what it owes, as far
-        // back as a forecast looked before anything was stored.
-        let is_unreadable = item.matching_failed && item.dates.is_empty();
-        let first = if is_unreadable {
-            bills_looked_at_from(self.as_of.min(self.today))
+        // Of one that can't be read no date is known, so the plan says what it owes.
+        let first = if self.beside.unreadable.contains(&item.item) {
+            item.owed_from
         } else {
             self.today
         };
-        if is_unreadable {
-            item.owed_from = first;
-        }
         // The mark is the item's, so every date has it or none.
         let is_approximate = item.dates.iter().any(DueDate::is_approximate);
         let planned = |span: &ItemInput, on| {
