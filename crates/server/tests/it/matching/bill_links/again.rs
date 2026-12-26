@@ -505,8 +505,8 @@ async fn a_payment_merged_meanwhile_closed_its_bill_all_along() {
     assert_eq!(rent.paying().await, november(&[first, same]));
 }
 
-/// Before migration 0072 nobody noted since when a payment is left out. In doubt whether the 3.00 came
-/// meanwhile, the 5.00 stay. What is linked after the upgrade did come meanwhile, and closed the bill.
+/// Before migration 0072 nobody noted what was linked beside a payment as it stopped counting. In doubt
+/// whether the 3.00 were, the 5.00 stay. What is linked after the upgrade wasn't, and closed the bill.
 #[tokio::test]
 async fn a_payment_left_out_before_the_upgrade_stays_in_doubt() {
     for approximate in [false, true] {

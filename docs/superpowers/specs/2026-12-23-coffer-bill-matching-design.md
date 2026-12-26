@@ -476,7 +476,7 @@ What nobody ever paid whole is an open bill, and so is one that lost a payment i
 planned now, once their payments count again, as if they had counted all along. A bill that somebody skipped, or said was paid another way, is closed by that word and by no payment.
 A pause changes nothing of this: a payment whose bill others paid is free as it counts again. Only what its link rests on, such as a name that was taken off, is asked once the item is taken up.
 The matching looks for such payments
-among those the write noted, those of the items it noted, those already marked `left_out` and those dated after today, never
+among those the write noted, those of the items it noted, those with rows in `bill_links_beside` and those dated after today, never
 among all links: a change to an account notes every item, so it does look at them all. A payment that is left out as its day hasn't come, by the
 bank's date or because the household's zone went back a day, waits in `bills_to_match`, and the job looks at it when that day comes.
 Until then its bill is shown open and goes on costing what it was paid at, whatever is planned or a bank corrects meanwhile: a change of zone is no change of what was done.
