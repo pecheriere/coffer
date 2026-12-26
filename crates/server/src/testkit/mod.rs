@@ -10,6 +10,7 @@
     reason = "test harness: a setup step that fails must abort the test that called it"
 )]
 
+mod beside_openings;
 pub mod browser;
 mod fake_provider;
 mod faults;

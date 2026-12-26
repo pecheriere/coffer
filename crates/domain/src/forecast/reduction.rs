@@ -263,22 +263,11 @@ pub(super) fn reduce_with(
     closed: Option<&MonthsRecord>,
 ) -> Result<Reduction, ForecastError> {
     let in_month = CalendarMonth::of(input.as_of).map_err(|_| ForecastError::OutOfRange)?;
-    let mut spent = spent_by_pool(input, in_month, closed);
-    if matches!(input.bills, BillsSource::HandedIn(_)) && closed.is_none() {
-        // A month that got back more than it spent is 0 in `category_spent`, which today's rule
-        // starts from. What stored bills take can be below 0, as when last month's rent comes back,
-        // so it comes off what was really spent: 200 bought and 300 back are -100, not 0.
-        let days = in_month.first_day()..=spent_through;
-        let rows = input.spent_transactions.iter();
-        let mut net: BTreeMap<PoolKey, i128> = BTreeMap::new();
-        for row in rows.filter(|row| days.contains(&row.posted_on)) {
-            let of_pool = net.entry((row.category, row.currency)).or_default();
-            *of_pool += i128::from(row.spent_minor);
-        }
-        for (key, spent) in spent.iter_mut().filter(|(_, spent)| **spent == 0) {
-            *spent = net.get(key).copied().unwrap_or(0).min(0);
-        }
-    }
+    let spent = if matches!(input.bills, BillsSource::HandedIn(_)) && closed.is_none() {
+        super::stored_months::spent_beside_stored_bills(input, in_month, spent_through)
+    } else {
+        spent_by_pool(input, in_month, closed)
+    };
     let month_budgets = month_budgets(input, end_exclusive);
     let (answers, refund_cautions) = match &input.bills {
         BillsSource::OldRule => {

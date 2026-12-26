@@ -36,6 +36,7 @@ mod settled;
 mod settled_budgets;
 mod settled_pools;
 mod stored_bills;
+mod stored_months;
 mod types;
 
 pub use types::BillsSource;
@@ -59,7 +60,9 @@ pub use months::{
     MonthsInput, MonthsRecord, RefundsUndo, TakenByBills, months_read, record_months,
 };
 pub use needs_a_look::{CoverOption, LookEntry, NeedsALook, NeedsALookInput, needs_a_look};
-pub use openings::{BudgetOpening, budget_openings};
+pub use openings::{
+    BudgetOpening, HeldPurchase, OpeningParts, budget_openings, long_budgets_read_from,
+};
 pub use projection::{
     CashProjection, CurrencyProjection, LowPoint, LowPointCause, PROJECTION_MONTHS, ProjectedDay,
     compute_cash_projection,

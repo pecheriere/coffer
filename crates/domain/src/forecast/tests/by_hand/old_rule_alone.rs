@@ -188,9 +188,22 @@ fn a_quarters_opening_is_what_the_old_rule_left() {
         item: id(&garden),
         month: month_of(AS_OF),
         left: usd(700),
+        worked_out: Some(crate::forecast::OpeningParts {
+            amount_minor: 1_000,
+            covered_minor: -100,
+            category: shared,
+            dated: date(2026, 10, 1),
+            held: vec![crate::forecast::HeldPurchase {
+                transaction: input.spent_transactions[0].transaction,
+                month: october,
+                spent_minor: 250,
+                counted_minor: 200,
+            }],
+        }),
     };
-    assert_eq!(openings(&input), [opening]);
-    assert_eq!(openings(&open), [opening]);
+    for input in [&input, &open] {
+        assert_eq!(openings(input), std::slice::from_ref(&opening));
+    }
 }
 
 /// All that is said of planned income: its lines, its doubts, its dates and the days it comes on.

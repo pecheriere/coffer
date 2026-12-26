@@ -121,13 +121,14 @@ fn household() -> ForecastInput {
         unbound: Vec::new(),
         feeds: Vec::new(),
         covers: Vec::new(),
+        openings: Vec::new(),
         cover_months: None,
     }
 }
 
 /// `input` with the record its covers need, as the ledger gives it.
 fn with_cover_months(input: ForecastInput) -> ForecastInput {
-    let from = covers_read_from(&input.items, &input.covers, input.as_of, input.today).unwrap();
+    let from = covers_read_from(&input).unwrap();
     let record = from.map(|from| {
         record_months(MonthsInput {
             today: input.today,

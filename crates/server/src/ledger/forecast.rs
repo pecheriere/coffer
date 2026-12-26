@@ -319,9 +319,11 @@ fn covers_from(data: &ForecastData, as_of: Date, today: Date) -> Option<Calendar
     let settled = settled_months(&data.settlements);
     let items = items_at(&data.items, as_of, today, &settled);
     let covers = super::covers::cover_inputs(&data.covers);
-    covers_read_from(&items, &covers, as_of, today)
-        .ok()
-        .flatten()
+    let input = ForecastInput {
+        today,
+        ..ForecastInput::to_match_bills(as_of, items, Vec::new(), Vec::new(), None, covers)
+    };
+    covers_read_from(&input).ok().flatten()
 }
 
 /// The record of the months [`covers_from`] says, through today's.
@@ -505,6 +507,8 @@ pub(super) fn input(
         unbound,
         feeds,
         covers: super::covers::cover_inputs(&data.covers),
+        // Read only beside stored bills, which nothing hands in yet.
+        openings: Vec::new(),
         cover_months: None,
     }
 }
