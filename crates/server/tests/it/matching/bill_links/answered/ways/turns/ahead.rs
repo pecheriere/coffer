@@ -232,7 +232,7 @@ async fn leaves_of_november(is_weekly: bool, turns: &[((usize, bool), Value)]) -
         .collect();
     let mut last = None;
     for (at, (_, stands)) in turns.iter().enumerate() {
-        let home = play(is_weekly, false, &moves[..=at]).await;
+        let home = Box::pin(play(is_weekly, false, &moves[..=at])).await;
         if !stands.is_null() {
             assert_eq!(&home.of_november().await, stands, "after turn {at}");
         }
@@ -301,7 +301,7 @@ async fn a_payment_that_comes_back_to_a_paused_bill_is_free_if_others_paid_it() 
     assert_eq!(home.of_november().await, json!(["paid", 1, 300, 0]));
 }
 
-/// November is over. Alice says that 50 of the 300 paid the rent,and an agent that this was all of it,
+/// November is over. Alice says that 50 of the 300 paid the rent, and an agent that this was all of it,
 /// with the 500. The bank dates the 500 later, Alice takes the name off, plans 1,200 and gives the name
 /// again, and the 500 are dated back: they closed the bill with the 50 all along, and pay it again.
 #[tokio::test]
