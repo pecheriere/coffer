@@ -369,7 +369,8 @@ amount, direction, whether it is approximate, and whether its category is set ap
 occurrences, not a second calculation.
 
 - **Late:** a bill or one-off dated before today and still owed is listed at its own date, marked `late`, with what is
-  still owed. That is its forecast line's `unpaid`; the ones to come add up to the line's `gross`.
+  still owed. That is its forecast line's `unpaid`; the ones to come add up to the line's `gross`
+  less its `reduced_by`, what was already paid of them, and less what covers took of those dates.
 - **Settled, paid or arrived early:** left out, as the forecast leaves them out.
 - **Goals** are a list apart, by due date, with the target and what is still missing. The forecast sets money aside for
   them month by month, so the two aren't compared. **Budgets** are left out: they have no day.

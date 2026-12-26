@@ -3,6 +3,7 @@
 
 use jiff::civil::Date;
 
+use super::bills_paid::Due;
 use super::book::{Book, Window};
 use super::covers::Moves;
 use super::free_money::set_aside;
@@ -94,21 +95,6 @@ pub(super) fn account_line(account: &AccountInput, book: &mut Book) -> AccountLi
     }
 }
 
-/// A date that still counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Due {
-    pub(super) on: Date,
-    /// What it still needs, or what income brings: of a bill of 100 with 60 paid, 40.
-    pub(super) needed: Money,
-}
-
-impl Due {
-    /// `needed` in minor units, to add up.
-    pub(super) fn minor(&self) -> i128 {
-        self.needed.minor_units.into()
-    }
-}
-
 /// What an item's occurrences from `as_of` up to `until_exclusive` come to, and what they still
 /// need. The forecast and free money both read it, so the two can't count an item differently.
 pub(super) struct Need {
@@ -116,13 +102,17 @@ pub(super) struct Need {
     /// income that already arrived, up to a week early (spec §10.8, §8.9 R9d).
     pub(super) dates: Vec<Due>,
     pub(super) occurrences: u32,
-    /// What those dates come to, before this month's spending on budgets.
+    /// All that those dates come to, whatever was paid of them.
     pub(super) gross: i128,
-    /// What an outflow still needs: `gross`, less what this month's spending took off a budget,
-    /// plus what bills and one-offs dated before `as_of` still owe, and with what this month's
-    /// covers add or take. A budget's reduction never exceeds its month's occurrences, nor a cover
-    /// what the month still needs, so this is never below 0 once `until_exclusive` reaches the
-    /// next month's first day.
+    /// What comes off `gross` as spent already: a budget's part of this month's spending, and what
+    /// payments paid of those dates. A part payment of any other date isn't in it.
+    pub(super) reduced_by: i128,
+    /// What covers add or take: this month's of the item, and what they took of those dates.
+    pub(super) covered: i128,
+    /// What an outflow still needs: `gross`, less `reduced_by`, plus what bills and one-offs dated
+    /// before `as_of` still owe, and with `covered`. A budget's reduction never exceeds its month's
+    /// occurrences, a part payment its date, nor a cover what the month still needs, so this is
+    /// never below 0 once `until_exclusive` reaches the next month's first day.
     pub(super) needed: i128,
 }
 
@@ -135,18 +125,21 @@ pub(super) fn still_needed(
     until_exclusive: Date,
 ) -> Result<Need, ForecastError> {
     let dates = item.occurrences(reduction::counts_from(item, as_of), until_exclusive);
-    let due = |on| {
-        let needed = adjustment.needed_on(item, on)?;
-        Some(Due { on, needed })
-    };
-    let dates: Vec<Due> = dates.into_iter().filter_map(due).collect();
+    let dates = dates.into_iter();
+    let dates: Vec<Due> = dates.filter_map(|on| adjustment.due_on(item, on)).collect();
     let occurrences = u32::try_from(dates.len()).map_err(|_| ForecastError::OutOfRange)?;
-    let gross = dates.iter().map(Due::minor).sum();
+    let sum = |of: fn(&Due) -> i128| dates.iter().map(of).sum::<i128>();
+    let (paid, lent) = (sum(|due| due.paid), sum(|due| due.lent));
+    let gross = sum(Due::minor) + paid + lent;
+    let reduced_by = adjustment.reduced_by + paid;
+    let covered = adjustment.covered - lent;
     Ok(Need {
         dates,
         occurrences,
         gross,
-        needed: gross - adjustment.reduced_by + adjustment.unpaid + adjustment.covered,
+        reduced_by,
+        covered,
+        needed: gross - reduced_by + adjustment.unpaid + covered,
     })
 }
 
@@ -170,14 +163,14 @@ pub(super) fn dated_line(
         dates,
         occurrences,
         gross,
+        reduced_by,
+        covered,
         needed,
     } = still_needed(item, adjustment, window.as_of, end_exclusive)?;
     let currency = item.amount.currency;
     let ItemAdjustment {
-        reduced_by,
         unpaid,
         ref payments,
-        covered,
         ..
     } = *adjustment;
     // Paid and past, so listed for what paid it, and nowhere else: not even its currency is in use.
@@ -214,10 +207,12 @@ pub(super) fn dated_line(
             tally.inflows += gross;
         }
         for (index, (needed, month)) in month_needs.iter().zip(&mut tally.months).enumerate() {
-            // The reduction only touches occurrences in the first bucket, where a budget's
-            // whole month lands, and a gap is still to be paid from there. Covers are this month's.
+            // What is said of the item and not of a date is this month's: spending only touches a
+            // budget's occurrences in the first bucket, where its whole month lands, a gap is still
+            // to be paid from there, and so are its covers. What was paid or lent of a date is
+            // already off that date.
             let adjusted = if index == 0 {
-                unpaid - reduced_by + covered
+                unpaid - adjustment.reduced_by + adjustment.covered
             } else {
                 0
             };

@@ -533,6 +533,10 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
 - **Months.** A bill's plan, payments and overspend sit in the bucket of the month of its date, whenever it was
   paid. What a payment paid is in no budget's spending. An open bill of an earlier month that is still held is also
   in this month's needs, on a line that names its month.
+- **A part payment** lowers what is needed on the date of its bill, whenever it was made, and only in a window that
+  holds that date. On 29 January 300 are paid of a rent of 1,000 due on 1 February: January needs 0 for it and not 300
+  less, February needs 700, and the projection takes 700 on the 1st. The forecast's line says 1,000 in `gross`, 300 in
+  `reduced_by`, and what covers took of its dates in `covered`. In a window that ends on 31 January it has none of the three.
 - **Projection.** An open bill past its date is due on the first day, as now. One no longer held is on no day.
 - **A what-if** uses the stored links and answers. An item that exists only in the what-if has none, and owes from
   today.

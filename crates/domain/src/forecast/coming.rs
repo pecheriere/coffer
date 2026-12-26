@@ -1,10 +1,12 @@
 //! What is coming, by date (app API design §7.3): each date of the bills, income and one-offs that
 //! the forecast still counts, what earlier ones still owe, and the goals due.
 //!
-//! It works nothing out itself. The dates to come are those of [`still_needed`], which a forecast
-//! line's `gross` counts, and the late ones those of [`ItemAdjustment::late`], which its `unpaid`
-//! adds up and the cash projection takes off its first day. So over the same window each item's
-//! dates come to its line, whatever says which bills are paid.
+//! It works nothing out itself. The dates to come are those of [`still_needed`]: a forecast line's
+//! `gross` adds up what they cost and its `reduced_by` what was paid of them, so what is still due
+//! of them is the one less the other, and less what covers took of those dates. The late ones are
+//! those of [`ItemAdjustment::late`], which its `unpaid` adds up and the cash projection takes off
+//! its first day. So over the same window each item's dates come to its line, whatever says which
+//! bills are paid.
 //!
 //! [`ItemAdjustment::late`]: super::reduction::ItemAdjustment::late
 

@@ -88,23 +88,70 @@ impl ItemAdjustment {
         (!is_missing && !self.is_elsewhere(on)).then_some(item.amount)
     }
 
-    /// What is still needed for the date `on` of `item`, one from `as_of` on or in a budget's
-    /// month. `None` for one that no longer counts.
-    pub(super) fn needed_on(&self, item: &ItemInput, on: Date) -> Option<Money> {
+    /// What the date `on` of `item` asks for, one from `as_of` on or in a budget's month. `None` for
+    /// one that no longer counts.
+    pub(super) fn due_on(&self, item: &ItemInput, on: Date) -> Option<Due> {
         if self.is_settled(on) || self.paid_ahead.binary_search(&on).is_ok() {
             return None;
         }
-        match self.bill_on(on) {
-            Some(bill) if matches!(bill.state, BillState::ToCome | BillState::Open) => {
-                Some(Money {
-                    minor_units: bill.held_minor,
-                    ..bill.amount
-                })
-            }
+        let bill = self.bill_on(on);
+        let open = bill.filter(|bill| matches!(bill.state, BillState::ToCome | BillState::Open));
+        let Some(bill) = open else {
             // A paid one gets here only on the last day of a closed month, where it isn't paid
             // ahead. Of that forecast only the doubts are read, and they are about it too.
-            _ => self.cost_on(item, on),
+            let cost = self.cost_on(item, on)?;
+            return Some(Due::whole(on, cost));
+        };
+        if !bill.is_held {
+            return Some(Due::whole(
+                on,
+                Money {
+                    minor_units: 0,
+                    ..bill.amount
+                },
+            ));
         }
+        let [cost, left, held] =
+            [bill.amount.minor_units, bill.left_minor, bill.held_minor].map(i128::from);
+        Some(Due {
+            on,
+            needed: Money {
+                minor_units: bill.held_minor,
+                ..bill.amount
+            },
+            paid: cost - left,
+            lent: left - held,
+        })
+    }
+}
+
+/// A date that still counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Due {
+    pub(super) on: Date,
+    /// What it still needs, or what income brings: of a bill of 100 with 60 paid, 40. 0 for a bill
+    /// that nothing is held for any more, which then has nothing `paid` or `lent` either.
+    pub(super) needed: Money,
+    /// What payments already paid of it, in minor units.
+    pub(super) paid: i128,
+    /// What covers took of what was left of it.
+    pub(super) lent: i128,
+}
+
+impl Due {
+    /// One that nothing was paid or lent of.
+    fn whole(on: Date, needed: Money) -> Self {
+        Self {
+            on,
+            needed,
+            paid: 0,
+            lent: 0,
+        }
+    }
+
+    /// `needed` in minor units, to add up.
+    pub(super) fn minor(&self) -> i128 {
+        self.needed.minor_units.into()
     }
 }
 
