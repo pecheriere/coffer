@@ -126,7 +126,7 @@ fn reported(stored: &Stored, item: &ItemInput) -> ReportItem {
             values: PlanValues {
                 amount: item.amount,
                 direction: item.direction,
-                category: item.category.unwrap_or_else(CategoryId::new),
+                category: item.category.unwrap_or_default(),
                 spending: item.spending,
                 tier: item.tier,
             },
