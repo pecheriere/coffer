@@ -543,6 +543,10 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
   of a budget of 500 there are 300 left. The rent stays paid, and the refund is said. While a bill of the charge is open, the
   budgets get the refund, so that the need doesn't fall with it.
+  A later refund never changes how an earlier one is read: what a month said stays said. Refunds are read by day, those of goals and of
+  budgets together, and on one day those of goals first. Each sees what bills took less what the refunds before it undid, so that no charge
+  comes back twice. A repair of 300 was paid with the roof's money. In September 75 came back in groceries, and in October 180 to the roof:
+  neither gets any of it, and September's groceries say the same ever after. Had all 300 come back in groceries, the next 300 to the roof would be the roof's.
   A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
   clothes taken back: a coat of 50 bought before it stays bought.
   One filed to a goal is of the newest such charge filed to the same goal, by the same rule, and one filed to no goal may be of a

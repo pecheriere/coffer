@@ -35,6 +35,7 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   that repeats less often than monthly),
   `settled_pools.rs` says what a settled bill leaves its category's budgets, and `projection.rs` the cash
   projection, day by day over 3 months with its low point and, in `projection/causes.rs`, what caused it, so the three can't disagree;
+  `charges.rs` finds the charge that each refund undoes, by day and amount, for today's rules and stored bills alike;
   `coming.rs` lists the dates those lines count and the late ones, one by one, with the goals due, and works out none itself;
   `old_rule.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
   what became of a bill reads, `stored_bills.rs` the builder that takes its place in step 9 of the bill matching design, from the stored links and answers, handed in only by tests until then

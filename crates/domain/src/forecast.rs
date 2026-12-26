@@ -19,6 +19,7 @@ mod bills_paid;
 mod book;
 mod buckets;
 mod cautions;
+mod charges;
 mod coming;
 mod covers;
 mod free_money;

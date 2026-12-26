@@ -185,6 +185,28 @@ fn each_bill_of_one_payment_takes_what_is_filed_in_its_own_category() {
     );
 }
 
+/// One payment of 500, 350 of it filed in the garden and 150 for pets, paid October's rent of 300 and
+/// November's insurance of 200, which are of neither. The rent took 300 of the garden's.
+#[test]
+fn one_payment_filed_outside_its_two_bills_is_divided_between_their_months() {
+    let (home, safety) = (CategoryId::new(), CategoryId::new());
+    let (green, pets) = (CategoryId::new(), CategoryId::new());
+    let rent = one_off("Rent", usd(300), OCT_10, home);
+    let insurance = one_off("Insurance", usd(200), NOV_10, safety);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&rent], OCT_1);
+    stored.bill(&[&insurance], OCT_1);
+    let parts = [(green, None, 350), (pets, None, 150)];
+    let both = file(&mut stored, OCT_12, &parts);
+    stored.link(both, &rent, OCT_10, 300);
+    stored.link(both, &insurance, NOV_10, 200);
+
+    let report = report(&stored, month(10), 2);
+    let of_garden = BTreeMap::from([(month(10), 300), (month(11), 50)]);
+    assert_eq!(spent_in(&report, green), of_garden);
+    assert_eq!(spent_in(&report, pets), BTreeMap::from([(month(11), 150)]));
+}
+
 /// The account that paid October's rent is closed, so today's forecast doesn't read it any more. The
 /// record of October does.
 #[test]
@@ -210,6 +232,21 @@ fn a_rent_paid_from_an_account_closed_since_is_still_the_rents() {
         BTreeMap::from([(month(10), 1_200)])
     );
     assert_eq!(report.rollovers[0].spent, usd(200));
+}
+
+/// October's rent of 1,000 came back in November, which bought 100 of groceries: more came back than
+/// was spent, and the 100 are spent all the same.
+#[test]
+fn a_closed_month_that_got_back_last_months_rent_spent_what_it_bought() {
+    let (mut stored, rent, category) = rent_beside_groceries(date(2026, 12, 15));
+    stored.pay(OCT_9, &rent, OCT_10);
+    stored.spend(NOV_5, usd(100), category);
+    stored.spend(NOV_10, usd(-1_000), category);
+
+    let november = past(&stored, month(11));
+    assert_eq!(figures(&november, "Groceries"), [500, 100, 400, 0]);
+    let report = report(&stored, month(11), 1);
+    assert_eq!(report.rollovers[0].spent, usd(100));
 }
 
 /// November's rent was paid in October, or half a year before, which no record of November reads.
