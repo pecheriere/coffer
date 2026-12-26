@@ -5,12 +5,14 @@
 //!
 //! - **The day** is the forecast's: payments posted by it and dates due by it, with the links and
 //!   answers of today.
-//! - **A date that something was said of or linked to costs what is stored**, in the currency and
-//!   category it was paid in. Any other costs what the forecast's plan says, so a what-if that
-//!   changes an item changes nothing that was done. If it moves the item's days, each bill moves
-//!   with all that is its own, the first of a month to the first (§7).
-//! - **A date of the plan that isn't stored** is a bill from today on, and none before: the stored
-//!   dates leave out the months an item was paused.
+//! - **A bill that is closed, or that somebody spoke of, costs what is stored**, in the currency and
+//!   category it was paid in, so a what-if that changes an item changes nothing that was done. An
+//!   open one costs what the forecast's plan says, also when a part of it is paid: of 1,000 with 300
+//!   paid, a what-if of 1,200 leaves 900. If it moves the item's days, each bill moves with all that
+//!   is its own, the first of a month to the first (§7).
+//! - **A date of the plan that isn't stored** is a bill from today on, or in a month that has stored
+//!   ones, which a what-if gave more. Any other before today is none: the stored dates leave out the
+//!   months an item was paused.
 //! - **What bills take off budgets** is no more than what the forecast counts as spent: a payment on
 //!   an account that it leaves out never was in a budget's month.
 //!
@@ -27,7 +29,7 @@ use super::reduction::is_bill;
 use super::types::{ForecastError, ForecastInput, ItemInput, LineSource};
 use crate::bills::{
     Bill, BillId, BillItem, Bills, BillsInput, DueDate, SAME_AMOUNT_DAYS, TakenFromBudgets,
-    TakenOfPayment,
+    TakenOfPayment, closed_bills,
 };
 use crate::ids::{CategoryId, PlannedItemId, TransactionId};
 use crate::plan::PlanSchedule;
@@ -38,11 +40,20 @@ mod refunds;
 /// The bills of `input`, at its `as_of`, from what is `stored` of them on its `day`, today. A
 /// hypothetical item has none: nothing is linked to it, and it owes from `as_of`.
 ///
+/// `paid_before` are the bills whose amount no change of the plan reaches though `stored` may show
+/// them open: they were paid, and since then a bank corrected their payment, or it doesn't count for
+/// the time being (§5, §7). 998 paid of 1,000 look the same whether or not they were 1,000 once, so
+/// only the caller knows.
+///
 /// # Errors
 /// [`ForecastError::IncompleteInput`] when nothing is stored of one of the plan's bills, or when
 /// `input` lacks what an item was in the month of a bill that money is held for: its readers
 /// would leave that money out.
-pub fn stored_bills(mut stored: BillsInput, input: &ForecastInput) -> Result<Bills, ForecastError> {
+pub fn stored_bills(
+    mut stored: BillsInput,
+    paid_before: &BTreeSet<BillId>,
+    input: &ForecastInput,
+) -> Result<Bills, ForecastError> {
     let mut plan: BTreeMap<PlannedItemId, Vec<&ItemInput>> = BTreeMap::new();
     for item in &input.items {
         if let LineSource::PlannedItem { id } = item.source {
@@ -60,8 +71,9 @@ pub fn stored_bills(mut stored: BillsInput, input: &ForecastInput) -> Result<Bil
         as_of: input.as_of,
         today: stored.day,
         through: last.saturating_add(Span::new().days(SAME_AMOUNT_DAYS)),
-        said: said(&stored),
+        kept: kept(&stored, paid_before),
         moved: BTreeMap::new(),
+        taken_days: BTreeSet::new(),
     };
     for item in &mut stored.items {
         if let Some(spans) = plan.get(&item.item) {
@@ -82,7 +94,7 @@ pub fn stored_bills(mut stored: BillsInput, input: &ForecastInput) -> Result<Bil
     if bills.iter().any(is_lost) {
         return Err(ForecastError::IncompleteInput);
     }
-    let refunds = Refunds::read(&bills, input);
+    let refunds = Refunds::read(&bills, &stored.links, input);
     let mut taken = taken(&bills, input);
     taken.extend(refunds.kept_off);
     taken.sort_by_key(|(one, _)| (one.posted_on, one.transaction, one.category));
@@ -90,11 +102,13 @@ pub fn stored_bills(mut stored: BillsInput, input: &ForecastInput) -> Result<Bil
     Ok(bills.for_a_forecast(taken, refunds.beside, read.through))
 }
 
-/// The bills that somebody spoke of or that a payment is linked to, whether or not it counts.
-fn said(stored: &BillsInput) -> BTreeSet<BillId> {
-    let linked = stored.links.iter().map(|link| link.bill);
-    let answered = stored.answers.iter().map(|answer| answer.bill);
-    linked.chain(answered).collect()
+/// The bills whose amount stands, whatever is planned: closed ones, those that somebody spoke of and
+/// those of `paid_before`.
+fn kept(stored: &BillsInput, paid_before: &BTreeSet<BillId>) -> BTreeSet<BillId> {
+    let mut kept = closed_bills(stored);
+    kept.extend(stored.answers.iter().map(|answer| answer.bill));
+    kept.extend(paid_before);
+    kept
 }
 
 /// How the dates of every item are read.
@@ -103,10 +117,13 @@ struct Read {
     today: Date,
     /// The last day whose dates are given to [`Bills`].
     through: Date,
-    said: BTreeSet<BillId>,
+    /// Those that cost what is stored.
+    kept: BTreeSet<BillId>,
     /// Where each stored bill went whose day the forecast's plan doesn't have, or `None` if it has
     /// no day left. Empty but for a what-if.
     moved: BTreeMap<BillId, Option<BillId>>,
+    /// The days that those which moved have now.
+    taken_days: BTreeSet<BillId>,
 }
 
 impl Read {
@@ -151,6 +168,7 @@ impl Read {
                         on,
                     };
                     self.moved.insert(id(due.on()), on.map(id));
+                    self.taken_days.extend(on.map(id));
                 }
                 let Some(on) = on else {
                     continue;
@@ -163,6 +181,8 @@ impl Read {
                 };
                 dates.extend(due.map(|due| (on, due)));
             }
+            let more = days.iter().skip(of_month.len());
+            dates.extend(more.filter_map(|&on| Some((on, planned(span, on)?))));
         }
         for span in spans.iter().filter(|span| is_bill(span)) {
             let until = self.through.tomorrow().unwrap_or(Date::MAX);
@@ -182,14 +202,14 @@ impl Read {
             item: item.item,
             on,
         };
-        self.said.contains(&id) || on < item.owed_from || is_paid_outside && on < self.today
+        self.kept.contains(&id) || on < item.owed_from || is_paid_outside && on < self.today
     }
 
-    /// Has `bill` be where it went. False if it has no day left: what was said of it and paid it
-    /// then counts for nothing.
+    /// Has `bill` be where it went. False if it has no day left, or never had one that another has
+    /// now: what was said of it and paid it then counts for nothing.
     fn follow(&self, bill: &mut BillId) -> bool {
         match self.moved.get(bill) {
-            None => true,
+            None => !self.taken_days.contains(bill),
             Some(None) => false,
             Some(Some(to)) => {
                 *bill = *to;

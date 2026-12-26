@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 
-use crate::bills::{Bills, ClosedBy, RefundBesideBill, TakenOfPayment};
+use crate::bills::{
+    BillLink, Bills, ClosedBy, LinkNotCounted, RefundBesideBill, TakenOfPayment, WhyNotCounted,
+};
 use crate::forecast::bill_matching::{Refunded, after_refunds, bills_looked_at_from};
 use crate::forecast::reduction::PoolKey;
 use crate::forecast::types::{ForecastInput, SpentTransaction};
@@ -30,14 +32,15 @@ pub(super) struct Refunds {
 }
 
 impl Refunds {
-    /// The refunds of `input` beside `bills`, which say what they take of each payment.
-    pub(super) fn read(bills: &Bills, input: &ForecastInput) -> Self {
+    /// The refunds of `input` beside `bills`, which say what they take of each payment, and which
+    /// `links` they are read from.
+    pub(super) fn read(bills: &Bills, links: &[BillLink], input: &ForecastInput) -> Self {
         let spent = &input.spent_transactions;
         let mut refunds = Self::default();
         if spent.iter().all(|row| row.spent_minor >= 0) {
             return refunds;
         }
-        let is_closed = paying(bills);
+        let is_closed = paying(bills, links);
         let taken = taken(bills, &is_closed);
         let rows = with_older(spent, &taken);
         let mut order: Vec<usize> = (0..rows.len()).collect();
@@ -103,13 +106,29 @@ fn beside(refund: &SpentTransaction) -> RefundBesideBill {
     }
 }
 
-/// The payments that pay a bill, each with whether all that it pays are closed.
-fn paying(bills: &Bills) -> BTreeMap<TransactionId, bool> {
+/// The payments that `links` give to bills, each with whether none of those is open. A bill that is
+/// gone, as its item is paused, or that is from before it was owed isn't: no budget has what paid it,
+/// so none gets what comes back.
+fn paying(bills: &Bills, links: &[BillLink]) -> BTreeMap<TransactionId, bool> {
+    // One to a date that is gone or in another currency still keeps its payment off budgets.
+    let is_idle = |one: &&LinkNotCounted| {
+        !matches!(
+            one.why,
+            WhyNotCounted::DateGone | WhyNotCounted::OtherCurrency
+        )
+    };
+    let idle = bills.links_not_counted().iter().filter(is_idle);
+    let idle: BTreeSet<_> = idle
+        .map(|one| (one.link.transaction, one.link.bill))
+        .collect();
     let mut paying = BTreeMap::new();
-    for bill in bills.iter() {
-        for link in &bill.payments {
-            *paying.entry(link.transaction).or_insert(true) &= bill.closed_by.is_some();
-        }
+    let count = links
+        .iter()
+        .filter(|link| !idle.contains(&(link.transaction, link.bill)));
+    for link in count {
+        let bill = bills.get(link.bill);
+        let is_open = bill.is_some_and(|bill| bill.closed_by.is_none());
+        *paying.entry(link.transaction).or_insert(true) &= !is_open;
     }
     paying
 }

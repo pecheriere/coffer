@@ -31,6 +31,7 @@ mod todays;
 mod types;
 mod ways;
 
+pub(crate) use book::closed_bills;
 pub use book::{more_than_asked, shares};
 pub use budgets::{BudgetSpending, TakenOfPayment};
 pub use caution::{BillUnpaid, UnpaidAmount};
