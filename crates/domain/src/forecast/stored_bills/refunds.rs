@@ -42,7 +42,7 @@ impl Refunds {
         }
         let is_closed = paying(bills, links);
         let taken = taken(bills, &is_closed);
-        let rows = with_older(spent, &taken);
+        let rows = with_older(bills, spent, &taken);
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by_key(|&at| (rows[at].posted_on, rows[at].transaction));
         // What a linked split gave back is a part of that payment, and undoes no other.
@@ -148,8 +148,10 @@ fn taken<'a>(
         .collect()
 }
 
-/// `spent` and, for what it doesn't reach back to, what bills took of the payments that paid them.
+/// `spent` and, for what it doesn't reach back to, the payments that paid bills, each with all that
+/// is filed in the category: what bills took of it and what they left to budgets.
 fn with_older(
+    bills: &Bills,
     spent: &[SpentTransaction],
     taken: &BTreeMap<(TransactionId, CategoryId), &TakenOfPayment>,
 ) -> Vec<SpentTransaction> {
@@ -157,13 +159,18 @@ fn with_older(
         .iter()
         .map(|row| (row.transaction, row.category))
         .collect();
+    let left = bills.spending().iter();
+    let left = left.filter_map(|one| Some(((one.transaction, one.category?), one.amount)));
+    let left: BTreeMap<_, _> = left.collect();
     let older = taken.iter().filter(|(id, _)| !known.contains(id));
-    let older = older.map(|(_, one)| SpentTransaction {
+    let older = older.map(|(id, one)| SpentTransaction {
         transaction: one.transaction,
         category: one.category,
         currency: one.amount.currency,
         posted_on: one.posted_on,
-        spent_minor: one.amount.minor_units,
+        spent_minor: left.get(id).map_or(one.amount.minor_units, |left| {
+            one.amount.minor_units.saturating_add(left.minor_units)
+        }),
         possible_duplicate: false,
     });
     spent.iter().copied().chain(older).collect()

@@ -213,3 +213,47 @@ fn on_a_closed_months_last_day_only_what_was_paid_by_then_is() {
     assert_eq!(taken, [usd(300)]);
     assert!(bills.of(id(&rent)).all(|bill| bill.id.on >= oct_10));
 }
+
+/// A hamper of 100 was paid with 150 of food less 50 of clothes taken back, all of it linked. The 50
+/// are the hamper's, and undo no older bill of clothes: of the clothes' budget, 100 are spent.
+#[test]
+fn what_a_linked_split_gave_back_is_no_refund_of_another_bill() {
+    let (clothes, food) = (CategoryId::new(), CategoryId::new());
+    let nov_5 = date(2026, 11, 5);
+    let coat = one_off("Coat", usd(50), NOV_1, clothes);
+    let hamper = one_off("Hamper", usd(100), nov_5, food);
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&coat], NOV_1);
+    stored.bill(&[&hamper], NOV_1);
+    stored.plan(&[&groceries(clothes)]);
+    stored.pay(NOV_1, &coat, NOV_1);
+    let paid = split(&mut stored, nov_5, [(food, 150), (clothes, -50)]);
+    stored.link(paid, &hamper, nov_5, 100);
+    stored.spend(NOV_12, usd(100), clothes);
+
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Groceries"), [500, 100, 400, 0]);
+    assert_eq!(refunds(&answers), []);
+}
+
+/// In August 1,000 paid a repair of 600 and 400 of groceries. 500 come back in November: the
+/// groceries' 400 first, and 100 of the repair. With 600 bought since, 200 of 700 are spent.
+#[test]
+fn a_refund_of_an_old_payment_is_first_what_no_bill_had_of_it() {
+    let category = CategoryId::new();
+    let aug_10 = date(2026, 8, 10);
+    let repair = one_off("Repair", usd(600), aug_10, category);
+    let food = budget(monthly("Food", usd(700), date(2026, 1, 1), category));
+    let mut stored = Stored::on(AS_OF);
+    stored.bill(&[&repair], date(2026, 8, 1));
+    stored.plan(&[&food]);
+    let paid = stored.spend(aug_10, usd(1_000), category);
+    stored.link(paid, &repair, aug_10, 600);
+    stored.forecast.spent_transactions.clear();
+    let refund = stored.spend(date(2026, 11, 5), usd(-500), category);
+    stored.spend(NOV_12, usd(600), category);
+
+    let answers = stored.answers();
+    assert_eq!(answers.figures("Food"), [700, 200, 500, 0]);
+    assert_eq!(refunds(&answers), [(refund, usd(500))]);
+}
