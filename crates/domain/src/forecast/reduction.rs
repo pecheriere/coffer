@@ -34,9 +34,10 @@ use std::sync::Arc;
 use jiff::Span;
 use jiff::civil::Date;
 
+use super::bill_matching::bills_looked_at_from;
 use super::bills_paid::paid_by;
 use super::buckets::is_long_budget;
-use super::covers::{CoverMoves, Moves};
+use super::covers::{CoverMoves, Moves, give_back};
 use super::months::MonthsRecord;
 use super::old_rule::budgets_of;
 use super::types::{
@@ -64,8 +65,9 @@ pub(super) struct Occurrence {
 pub(super) struct ItemAdjustment {
     /// What [`Bills`] says of its dates, by date.
     pub(super) bills: Vec<bills::Bill>,
-    /// The date of the last bill of its item, in whichever input that is. Of a bill or a one-off,
-    /// a later date is to come, and an earlier one that isn't in `bills` is no bill.
+    /// The date of the last bill of its item, in whichever input that is, or the day through which
+    /// [`Bills`] were read if that is later. Of a bill or a one-off, a later date is to come, and an
+    /// earlier one that isn't in `bills` is no bill.
     pub(super) last_bill_on: Option<Date>,
     /// The day from which its item is owed, where [`Bills`] says one: a date before it is no bill.
     pub(super) owed_from: Option<Date>,
@@ -75,6 +77,9 @@ pub(super) struct ItemAdjustment {
     settled_elsewhere: Vec<Date>,
     /// Whether it is a [`KeptItem`]'s, which has no other dates than `bills`.
     is_kept: bool,
+    /// Whether it is a bill's, whose `bills` say what covers took of each. `covered` is then 0: what
+    /// they lent is off what they hold.
+    pub(super) lends_by_date: bool,
     /// What comes off a budget's occurrences this month.
     pub(super) reduced_by: i128,
     /// What spending took off a budget's need. With covers that isn't `reduced_by`: what it was
@@ -255,17 +260,41 @@ pub(super) fn reduce_with(
     closed: Option<&MonthsRecord>,
 ) -> Result<Reduction, ForecastError> {
     let in_month = CalendarMonth::of(input.as_of).map_err(|_| ForecastError::OutOfRange)?;
-    let spent = spent_by_pool(input, in_month, closed);
+    let mut spent = spent_by_pool(input, in_month, closed);
+    if matches!(input.bills, BillsSource::HandedIn(_)) && closed.is_none() {
+        // A month that got back more than it spent is 0 in `category_spent`, which today's rule
+        // starts from. What stored bills take can be below 0, as when last month's rent comes back,
+        // so it comes off what was really spent: 200 bought and 300 back are -100, not 0.
+        let days = in_month.first_day()..=spent_through;
+        let rows = input.spent_transactions.iter();
+        let mut net: BTreeMap<PoolKey, i128> = BTreeMap::new();
+        for row in rows.filter(|row| days.contains(&row.posted_on)) {
+            let of_pool = net.entry((row.category, row.currency)).or_default();
+            *of_pool += i128::from(row.spent_minor);
+        }
+        for (key, spent) in spent.iter_mut().filter(|(_, spent)| **spent == 0) {
+            *spent = net.get(key).copied().unwrap_or(0).min(0);
+        }
+    }
     let month_budgets = month_budgets(input, end_exclusive);
     let (answers, refund_cautions) = match &input.bills {
         BillsSource::OldRule => {
             let read = old_rule::read(input, end_exclusive, spent_through, closed)?;
             (Arc::new(read.answers), read.refund_cautions)
         }
-        BillsSource::HandedIn(bills) => (Arc::clone(bills), Vec::new()),
+        BillsSource::HandedIn(bills) => {
+            let refunds = bills.refunds().iter();
+            let cautions = refunds.map(|refund| Caution::RefundBesidePaidBill {
+                category: refund.category,
+                transaction: refund.transaction,
+                amount: refund.amount,
+            });
+            (Arc::clone(bills), cautions.collect())
+        }
     };
 
     let (mut by_item, kept) = with_bills(input, &answers);
+    give_back(input, in_month, &kept, &mut by_item)?;
     let Outcome {
         not_seen,
         mut bill_cautions,
@@ -411,12 +440,15 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
             }
         }
         let owed_from = answers.owed_from(id);
+        let last_bill_on = last_bill_on.max(answers.read_through());
+        let lends_by_date = is_bill(item) && answers.lends_by_date();
         by_item.push(ItemAdjustment {
             bills: found,
             last_bill_on,
             owed_from,
             elsewhere,
             settled_elsewhere,
+            lends_by_date,
             ..ItemAdjustment::default()
         });
         for (currency, bills) in others {
@@ -434,6 +466,7 @@ fn with_bills(input: &ForecastInput, answers: &Bills) -> (Vec<ItemAdjustment>, V
                 last_bill_on,
                 owed_from,
                 is_kept: true,
+                lends_by_date,
                 ..ItemAdjustment::default()
             });
         }
@@ -516,13 +549,17 @@ fn record(
         return Ok(());
     }
     let before_history = bill.by_todays_rules.before_history;
-    adjustment.payments.push(OccurrencePayment {
-        on,
-        amount,
-        paid_by: paid_by(bill)?,
-        before_history,
-        bill: None,
-    });
+    // Bills reach back to their items' first days. Of those before last month only what is still
+    // needed is this forecast's to list.
+    if bill.is_held || on >= bills_looked_at_from(as_of) {
+        adjustment.payments.push(OccurrencePayment {
+            on,
+            amount,
+            paid_by: paid_by(bill)?,
+            before_history,
+            bill: None,
+        });
+    }
     if before_history {
         let (occurrences, total) = outcome.missing_history.entry(currency).or_default();
         *occurrences = occurrences.saturating_add(1);
@@ -533,10 +570,11 @@ fn record(
     if paid && !due {
         adjustment.paid_ahead.push(on);
     }
-    if paid || !due {
+    // Lent whole, or no longer held, it leaves no gap: there is nothing to ask for, and no spending
+    // still to be found changes what is needed for it.
+    if paid || !due || bill.held_minor == 0 {
         return Ok(());
     }
-
     let held = i128::from(bill.held_minor);
     adjustment.unpaid += held;
     outcome.spending_sensitive_currencies.insert(currency);

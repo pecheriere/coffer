@@ -4,7 +4,7 @@
 use jiff::civil::{Date, date};
 
 use super::Home;
-use crate::bills::{BillLent, BillSaid, BillState, LinkBasis, NotLinked, Weight, match_payments};
+use crate::bills::{BillSaid, BillState, LinkBasis, NotLinked, Weight, match_payments};
 use crate::ids::PlannedItemId;
 
 const SEP: Date = date(2026, 9, 1);
@@ -281,10 +281,7 @@ fn a_refused_payment_leaves_it_held_in_full() {
 fn what_it_lent_stays_lent_once_it_is_paid() {
     let (mut home, power) = power(DAY, &[NOV]);
     let bill = home.get(power, NOV).id;
-    home.input.lent.push(BillLent {
-        bill,
-        amount_minor: 30,
-    });
+    home.lend(bill, 30);
     assert_eq!(home.get(power, NOV).held_minor, 70);
     home.pay("PRLV EDF", 85, NOV);
     assert_eq!(home.matches(), 1);

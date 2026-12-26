@@ -70,6 +70,14 @@ pub fn more_than_asked(asks: i64, links: &[BillLink]) -> BTreeMap<TransactionId,
     less.filter(|(_, less)| *less > 0).collect()
 }
 
+/// The bills of `input` that links or somebody's word closed. One that is only paid where nobody can
+/// see it isn't among them.
+pub(crate) fn closed_bills(input: &BillsInput) -> BTreeSet<BillId> {
+    let book = Book::new(input);
+    let closed = book.bills.values().filter(|bill| bill.closed().is_some());
+    closed.map(Standing::id).collect()
+}
+
 /// One bill as the links and answers leave it.
 pub(super) struct Standing<'a> {
     pub item: &'a BillItem,

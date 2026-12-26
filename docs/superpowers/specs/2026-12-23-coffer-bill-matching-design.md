@@ -283,7 +283,9 @@ nothing. If half a matching can't be taken back, the write isn't committed eithe
 **When matching an item fails,** because one of its rows can't be read, the write still commits and every other item is matched. The failing item's links
 stay, its open bills are held however old, and a payment with its name waits. The caution `bill_matching_failed` names
 the item and since when, and a job tries again. It is logged once, not at each try. The forecast is always given, and holds too much for that item until
-the cause is mended.
+the cause is mended. Where none of the item's dates can be read, the forecast takes them from the plan: those since 60 days before the day it is asked for, or since
+the first date that a link or an answer names if that is before, but for the months the item is known to have been paused through. Of a rent of 1,000 all that can be read is that August's was paid. In
+November, September's and October's are held too, however old, as nobody can say that they were paid. That may be too much, never too little.
 
 **A payment that can't be read** is no item's failure either: it is left out, logged once and tried again by the job. A link it
 has stays, its bill takes no other payment, and a change of plan reads that bill as paid.
@@ -539,7 +541,19 @@ buckets, closed months, rollovers, the plan report and what needs a look read it
   `reduced_by`, and what covers took of its dates in `covered`. In a window that ends on 31 January it has none of the three.
 - **Projection.** An open bill past its date is due on the first day, as now. One no longer held is on no day.
 - **A what-if** uses the stored links and answers. An item that exists only in the what-if has none, and owes from
-  today.
+  today. One that changes an item answers as if the change had been made: a bill that payments or somebody's word closed
+  costs what it did, and an open one, "still owed" too, what the what-if plans, less what was paid. Of 1,000 with 300 paid, 1,200 leaves 900. Days that
+  move take their bills along by their order in the month (§7), with what covers took of them.
+- **A refund** is of the newest charge of its category that it is 25 to 110 % of, on its day or before. If bills took that charge and none of them
+  is open, no budget gets what comes back, beyond what the charge had left to budgets: 1,000 of rent come back beside 200 of groceries, and
+  of a budget of 500 there are 300 left. The rent stays paid, and the refund is said. While a bill of the charge is open, the
+  budgets get the refund, so that the need doesn't fall with it.
+  A split that gave money back is a part of its payment and undoes no other charge. A hamper of 100 was paid with 150 of food and 50 of
+  clothes taken back: a coat of 50 bought before it stays bought.
+- **What bills take comes off what the month really spent,** also when more came back. 200 of groceries were bought and 300 of last month's rent
+  came back: the month got 100 back, the 300 are no budget's, and 200 are spent.
+- **A what-if counts from the first day of the month it is asked in.** Earlier months keep their dates, as a change of plan never changes what was.
+  In that month each date is owed, those that are over too: lessons were a budget and become a bill of 1,000 due on the 10th, and on the 15th the 1,000 are held.
 - **Another `as_of`** counts the payments posted and shown by the balance on that day, the bills due by it and their
   60 days up to it, with today's answers.
 - **Planned income** (R9d) borrows its look-back from the matching that goes. The constant moves to
@@ -555,6 +569,14 @@ more than the date still holds. That is chosen when it is made, and the upgrade 
   paying the bill afterwards takes nothing more back. The freed part goes back, so the bucket it had covered is over again by that
   much, and the answer lists it. Example: the cleaner's 80 on 28 October lent 30 to groceries, and the cleaner ended on
   the 20th. The 80 are no longer owed, 30 of them pay for the groceries, and 50 are newly free.
+- *Each date holds what is left of it, less what it lent, and never below 0. Only then are the dates added up.* The
+  cleaner costs 80 a week, and the later of two open weeks lent 30 to groceries: 80 and 50 are held, 130 in all. Once
+  the later week is paid or skipped, 80 are held for the earlier one. Taking the 30 off the item's sum would hold 50 for
+  a week that still costs 80.
+- *A late date that lent all it had left* needs nothing, so no caution names it as unpaid.
+- *`Bills` is given only what moves.* A cover whose target is gone or may no longer borrow from the bill lends nothing,
+  and the bill holds its money again. Whoever builds `Bills` leaves such a lend out, so that `/bills` and the forecast
+  hold the same (I4). The forecast checks it too.
 
 **One caution.** `bill_unpaid` is one for each item: the number of open dates, the first of them, the amount, how
 much of it is held, how much no longer is, and `may_be_paid_by`. For example "Cleaner: 10 dates since 3 October, 600.
@@ -790,7 +812,7 @@ Each step is one pull request. Main may release after every step but 8, which wa
 | 4. **Matching on every write,** item by item, through `bills_to_match`. A transaction with a person's link or refusal counts as someone's, so that no sync or unbinding deletes it (§7). A change of the plan's amount keeps that of each paid bill (§5) | Nothing: nobody reads a link |
 | 5. **The first matching,** as a job, and the openings of budgets | Nothing |
 | 6. **Names:** API, confirmed by a member or an agent, the list of what agents confirmed, and the form. Marking a bill approximate answers with what it closes and frees (§7). A later change of its values already keeps the mark (step 3). Security review. The new bills can now be compared with today's answers on a real household, which is a gate | The form, which says that names count from a later version |
-| 7. **Every reader reads `Bills`,** still built by today's rules: forecast, free money, projection, buckets, needs a look, closed months, rollovers, plan report. `forecast/old_rule.rs` is the one builder, and `bills/todays.rs` holds what only today's rules say. What bills take off this month's budgets has two answers there, the forecast's and the rollovers', until step 9 | Nothing: every existing test passes unchanged |
+| 7. **Every reader reads `Bills`,** still built by today's rules: forecast, free money, projection, buckets, needs a look, closed months, rollovers, plan report. `forecast/old_rule.rs` is the one builder that the server uses, beside `forecast/stored_bills.rs`, which only tests hand in until step 9, and `bills/todays.rs` holds what only today's rules say. What bills take off this month's budgets has two answers there, the forecast's and the rollovers', until step 9 | Nothing: every existing test passes unchanged |
 | 8. **Answers:** the bills API (the reading first, then the writing: `PUT` and `DELETE`), `paid_outside_from`, whose writer refuses an agent's change of a member's link, answer or refusal, by settling a month too. `PUT` and `DELETE` are built, with "it ended", `paid_outside_from` and the amount that becomes the planned one. Security review. **No release.** **Condition:** this is the first step that shows links, so whoever gives them to `Bills` leaves out coffer's own to dates that are gone, as the matching does. `Bills` would otherwise take their payments out of spending, where they belong until the date comes back or they pay another bill (§7). A test says so | Answers that the forecast doesn't read yet, but for "it ended" and a new planned amount, which change the plan |
 | 9. **The builder is swapped:** `Bills` comes from links, answers and pauses, with covers by date (`cover_dates`). The cautions and the forecast page change, and an approximate bill says "paid 30 of about 100" (§8) (a breaking API change), and the new MCP tools replace the settlement tools. I1, I2, I4 and I6 run over the whole | The new rules |
 | 10. **Clean up.** Before the settlements' table is dropped, this step lists every row left in `settlements_to_answer`, those without an answer, those that ended before they gave one and those that can't be read, and says what becomes of each: nothing else remembers them. The old matching, the settlement endpoints and their table go, with `settlements_to_answer`, R9a to R9c are rewritten, the agent guide says how to answer | The old endpoints are gone |

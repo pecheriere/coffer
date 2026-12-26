@@ -13,8 +13,8 @@ use super::caution::{BillUnpaid, unpaid};
 use super::may_be::Candidates;
 use super::offers::Offers;
 use super::todays::{ByTodaysRules, TakenFromBudgets};
-use super::types::{BillId, BillLink, BillSaid, BillsInput, LinkNotCounted};
-use crate::ids::{CategoryId, PlannedItemId, TransactionId};
+use super::types::{BillId, BillLent, BillLink, BillSaid, BillsInput, LinkNotCounted};
+use crate::ids::{CategoryId, CoverId, PlannedItemId, TransactionId};
 use crate::money::Money;
 use crate::plan::SettlementKind;
 
@@ -68,10 +68,10 @@ pub struct Bill {
     pub is_held: bool,
     /// What is held: what is left, less what a cover took. 0 when it isn't held.
     pub held_minor: i64,
-    /// What covers took of it, already off `held_minor`. A cover stays once the bill is closed or
-    /// no longer held, so it may be more than is left. 0 by today's rules, whose covers are an
-    /// item's and not a date's.
-    pub lent_minor: i64,
+    /// What each cover took of it, already off `held_minor`, in the order they were made. A cover
+    /// stays once the bill is closed or no longer held, so they may add up to more than is left.
+    /// None by today's rules, whose covers are an item's and not a date's.
+    pub lent: Vec<LentTo>,
     /// Somebody said it is still owed, so it isn't asked about again.
     pub is_said_owed: bool,
     /// The links that count, in a fixed order. Today's rules make none.
@@ -92,6 +92,23 @@ pub struct PaidWith {
     pub amount_minor: i64,
 }
 
+/// Money that came back in a category where a bill was paid, and may be of that payment. The bill
+/// stays as it is until somebody says that it is still owed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundBesideBill {
+    pub transaction: TransactionId,
+    pub category: CategoryId,
+    /// What came back, above 0.
+    pub amount: Money,
+}
+
+/// What one cover took of a bill, in the bill's currency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LentTo {
+    pub cover: CoverId,
+    pub amount_minor: i64,
+}
+
 /// A date of an item from before the history began: it owes nothing, whether or not a payment is
 /// linked to it. By today's rules it is in [`Bills::iter`] too, marked
 /// [`before_history`](ByTodaysRules::before_history), so whoever reads both leaves out one of the
@@ -104,6 +121,33 @@ pub struct BeforeHistory {
 }
 
 impl Bill {
+    /// What covers took of it.
+    #[must_use]
+    pub fn lent_minor(&self) -> i64 {
+        let lent = self.lent.iter().map(|one| i128::from(one.amount_minor));
+        to_minor(lent.sum())
+    }
+
+    /// Has it lend `lent` and nothing else. It lends no more than it costs now, whatever was paid
+    /// of it: if its amount fell, what covers took beyond that isn't there to lend, and those made
+    /// last go without.
+    pub(crate) fn lend(&mut self, mut lent: Vec<LentTo>) {
+        // An id is made of the moment it was made at.
+        lent.sort_by_key(|one| one.cover);
+        let mut room = self.amount.minor_units.max(0);
+        for one in &mut lent {
+            one.amount_minor = one.amount_minor.clamp(0, room);
+            room -= one.amount_minor;
+        }
+        lent.retain(|one| one.amount_minor > 0);
+        self.lent = lent;
+        self.held_minor = if self.is_held {
+            (self.left_minor - self.lent_minor()).max(0)
+        } else {
+            0
+        };
+    }
+
     /// Whether payments close it, by whichever rules made it: they do by themselves, as `closed_by`
     /// says, or are a part of it that what was `said` of it makes all.
     #[must_use]
@@ -140,9 +184,49 @@ pub struct Bills {
     spending: Vec<BudgetSpending>,
     not_counted: Vec<LinkNotCounted>,
     taken: TakenFromBudgets,
+    refunds: Vec<RefundBesideBill>,
+    read_through: Option<Date>,
+    lends_by_date: bool,
 }
 
 impl Bills {
+    /// Whether each bill says what covers took of it. By today's rules none does: a cover is taken
+    /// off its item as a whole.
+    #[must_use]
+    pub fn lends_by_date(&self) -> bool {
+        self.lends_by_date
+    }
+
+    /// These, read for one forecast: they take `taken` off its budgets, have `refunds` beside them,
+    /// and hold every date that is a bill through the day `read_through`.
+    pub(crate) fn for_a_forecast(
+        self,
+        taken: TakenFromBudgets,
+        refunds: Vec<RefundBesideBill>,
+        read_through: Date,
+    ) -> Self {
+        Self {
+            taken,
+            refunds,
+            read_through: Some(read_through),
+            ..self
+        }
+    }
+
+    /// The refunds that may be of what paid a bill, by day. Only those read for a forecast have any.
+    #[must_use]
+    pub fn refunds(&self) -> &[RefundBesideBill] {
+        &self.refunds
+    }
+
+    /// The last day through which a date of an item that isn't among these is no bill, whether or
+    /// not the item has a later one here. `None` where nobody said one: then only a date before the
+    /// last bill of its item is none.
+    #[must_use]
+    pub fn read_through(&self) -> Option<Date> {
+        self.read_through
+    }
+
     /// The first day from which `item` is owed, also when it has no bill left: a date before it
     /// owes nothing. `None` for an item that wasn't given, and by today's rules, which keep no such
     /// day.
@@ -175,6 +259,18 @@ impl Bills {
             spending: Vec::new(),
             not_counted: Vec::new(),
             taken,
+            refunds: Vec::new(),
+            read_through: None,
+            lends_by_date: false,
+        }
+    }
+
+    /// The same bills, which say themselves what covers took of them.
+    #[cfg(test)]
+    pub(crate) fn lending_by_date(self) -> Self {
+        Self {
+            lends_by_date: true,
+            ..self
         }
     }
 
@@ -185,17 +281,23 @@ impl Bills {
         let book = Book::new(input);
         let seen = seen_until(&book);
         let mut offers = Offers::new(&book);
-        let mut lent: BTreeMap<BillId, i128> = BTreeMap::new();
+        let mut lent: BTreeMap<BillId, Vec<&BillLent>> = BTreeMap::new();
         for one in &input.lent {
-            *lent.entry(one.bill).or_default() += i128::from(one.amount_minor.max(0));
+            lent.entry(one.bill).or_default().push(one);
         }
         let by_id: BTreeMap<BillId, Bill> = book
             .bills
             .values()
             .map(|standing| {
-                let lent = lent.get(&standing.id()).copied().unwrap_or(0);
                 let is_seen = seen.get(&standing.item.item) > Some(&standing.due.on);
-                let bill = read(&mut offers, standing, input.day, is_seen, lent);
+                let mut bill = read(&mut offers, standing, input.day, is_seen);
+                let lent = lent.get(&bill.id).into_iter().flatten();
+                let lent = lent.filter(|one| one.amount.currency == bill.amount.currency);
+                let lent = lent.map(|one| LentTo {
+                    cover: one.cover,
+                    amount_minor: one.amount.minor_units,
+                });
+                bill.lend(lent.collect());
                 (standing.id(), bill)
             })
             .collect();
@@ -210,6 +312,9 @@ impl Bills {
             spending: shares.spending(),
             taken: TakenFromBudgets::of_payments(shares.taken()),
             not_counted: book.not_counted,
+            refunds: Vec::new(),
+            read_through: None,
+            lends_by_date: true,
         }
     }
 
@@ -314,13 +419,8 @@ fn seen_until(book: &Book<'_>) -> BTreeMap<PlannedItemId, Date> {
     seen
 }
 
-fn read(
-    offers: &mut Offers<'_, '_>,
-    bill: &Standing<'_>,
-    day: Date,
-    is_seen: bool,
-    lent: i128,
-) -> Bill {
+/// `bill` on `day`, before covers.
+fn read(offers: &mut Offers<'_, '_>, bill: &Standing<'_>, day: Date, is_seen: bool) -> Bill {
     let book = offers.book;
     let age = days_from(bill.due.on, day);
     // One paid outside counts until its day and is never asked about after it.
@@ -340,11 +440,8 @@ fn read(
         BillState::Open => age < HELD_DAYS || is_said_owed || is_seen || bill.item.matching_failed,
         BillState::Paid | BillState::Skipped => false,
     };
-    // A date lends no more than it costs now, whatever was paid of it: if its amount fell, what a
-    // cover took beyond that isn't there to lend.
-    let lent = lent.min(bill.amount());
     let unpaid = if closed_by.is_none() { bill.left() } else { 0 };
-    let held = if is_held { (unpaid - lent).max(0) } else { 0 };
+    let held = if is_held { unpaid } else { 0 };
     let paid_by = bill.links.iter().filter_map(|link| {
         Some(PaidWith {
             transaction: link.transaction,
@@ -365,7 +462,7 @@ fn read(
         left_minor: to_minor(unpaid),
         is_held,
         held_minor: to_minor(held),
-        lent_minor: to_minor(lent),
+        lent: Vec::new(),
         is_said_owed,
         payments: bill.links.clone(),
         may_be_paid_by: offers.of(&[bill]),

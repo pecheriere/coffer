@@ -30,14 +30,15 @@ The database runs as a local Dolt server that `bd` starts on demand. Its data li
   `book.rs`, `lines.rs` and `cautions.rs` hold the running amounts, the line each
   account, item and goal gets, and what makes the answer provisional; `free_money.rs`
   computes free money per currency from the same pieces, `covers.rs` moves what one bucket or
-  goal covered of another's overspend (the rule is `plan/cover.rs`, its refusals `plan/error.rs`; `covers/needed.rs` says which part
+  goal covered of another's overspend (the rule is `plan/cover.rs`, its refusals `plan/error.rs`; `covers/by_date.rs` holds what a bill lent against its dates one by one, `covers/needed.rs` says which part
   of this month's covers nothing needs any more, `covers/last_month.rs` what last month left of a budget
   that repeats less often than monthly),
   `settled_pools.rs` says what a settled bill leaves its category's budgets, and `projection.rs` the cash
   projection, day by day over 3 months with its low point and, in `projection/causes.rs`, what caused it, so the three can't disagree;
   `coming.rs` lists the dates those lines count and the late ones, one by one, with the goals due, and works out none itself;
   `old_rule.rs` is the one builder of `bills::Bills` by today's rules, which everything here that asks
-  what became of a bill reads, `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
+  what became of a bill reads, `stored_bills.rs` the builder that takes its place in step 9 of the bill matching design, from the stored links and answers, handed in only by tests until then
+  (`stored_bills/refunds.rs` what refunds beside those bills do to budgets), `bills_paid.rs` alone says from it what each date of an item costs, what it still needs and what paid it, `income_arrived.rs` which planned
   income already arrived and which may have (spec R9d),
   `months.rs` keeps the one record of closed months (spec R9c) that past buckets, long budgets and
   `plan_report/rollover.rs` read (`openings.rs` says what they left to each budget at the start of a month), with `months/pairing.rs` matching its payments once and

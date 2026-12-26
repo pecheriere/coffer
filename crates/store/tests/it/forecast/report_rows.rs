@@ -12,7 +12,7 @@ use coffer_store::NewAccount;
 use jiff::civil::date;
 
 use super::super::plan::{World, world};
-use super::{Flag, cash_account};
+use super::{AS_OF, Flag, cash_account, read_forecast};
 
 impl World {
     /// Links the transaction of exactly `outflow` with the one of exactly `inflow`.
@@ -41,6 +41,95 @@ impl World {
         .unwrap();
         pool.close().await;
     }
+}
+
+/// `category_spent` says no less than 0, so whoever needs what a category really spent adds up the
+/// month's transactions. In dollars, home bought 200, got 301 back and 15 more in a split, and kept
+/// the fee of 10 of a transfer: 106 more came back than were spent. The rest got 90 back of 40. In
+/// euros, home got 10 back of 3, and the rest spent 8. October's, a goal's, a pending charge, one
+/// the balance doesn't show yet and those of accounts that aren't counted are in neither.
+#[tokio::test]
+async fn a_months_transactions_add_up_to_what_its_categories_really_spent() {
+    let world = world().await;
+    let (home, checking) = (world.category, world.account);
+    let rest = world.category_of(CategoryKind::Expense).await;
+    let savings = world.forecast_account(cash_account("Savings")).await;
+    let left_out = world
+        .forecast_account(NewAccount {
+            include_in_forecast: false,
+            ..cash_account("Left out")
+        })
+        .await;
+    let eur = Currency::parse("EUR").unwrap();
+    let euros = world
+        .forecast_account(NewAccount {
+            currency: eur,
+            ..cash_account("Euros")
+        })
+        .await;
+    let shown_through = date(2026, 11, 12);
+    for account in [checking, savings, left_out, euros] {
+        world.balance(account, shown_through, 0).await;
+    }
+    let on = date(2026, 11, 5);
+    let split = |category, minor_units| SplitInput {
+        category,
+        minor_units,
+        goal: None,
+    };
+
+    for minor_units in [-200, 301, -700] {
+        world.spend(checking, on, minor_units).await;
+    }
+    world.spend(savings, on, 690).await;
+    world.link(-700, 690).await;
+    for (account, currency, splits) in [
+        (checking, "USD", [split(home, 15), split(rest, -40)]),
+        (euros, "EUR", [split(home, -3), split(rest, -8)]),
+    ] {
+        world
+            .split_transaction(account, on, currency, &splits)
+            .await;
+    }
+    world
+        .split_transaction(checking, on, "USD", &[split(rest, 90)])
+        .await;
+    world
+        .split_transaction(euros, on, "EUR", &[split(home, 10)])
+        .await;
+    world.spend(checking, date(2026, 10, 31), -5_000).await;
+    world.spend(checking, date(2026, 11, 13), -9_000).await;
+    world.spend(left_out, on, -6_400).await;
+    world
+        .transaction(checking, on, -3_200, Some((home, None)), true)
+        .await;
+    let goal = world.goal().await;
+    world.spend_on_goal(checking, on, goal, -1_600).await;
+
+    let data = read_forecast(&world.store, AS_OF).await;
+    let mut net: BTreeMap<(CategoryId, Currency), i64> = BTreeMap::new();
+    let rows = data.spent_transactions.iter();
+    for row in rows.filter(|row| row.posted_on >= date(2026, 11, 1)) {
+        *net.entry((row.category, row.currency)).or_default() += row.spent_minor;
+    }
+    let usd = Currency::parse("USD").unwrap();
+    let expected = BTreeMap::from([
+        ((home, usd), -106),
+        ((rest, usd), -50),
+        ((home, eur), -7),
+        ((rest, eur), 8),
+    ]);
+    assert_eq!(net, expected);
+    let spent = data.category_spent.iter();
+    let spent: BTreeMap<_, _> = spent
+        .map(|row| ((row.category, row.currency), row.spent_minor))
+        .collect();
+    let floored = expected.into_iter().map(|(key, net)| (key, net.max(0)));
+    assert_eq!(
+        spent,
+        floored.collect(),
+        "no less than 0, and none is left out"
+    );
 }
 
 /// Every kind of row the two reads could disagree on, each of its own amount, so that the totals

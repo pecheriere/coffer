@@ -34,6 +34,7 @@ mod reduction;
 mod settled;
 mod settled_budgets;
 mod settled_pools;
+mod stored_bills;
 mod types;
 
 pub use types::BillsSource;
@@ -62,6 +63,7 @@ pub use projection::{
     CashProjection, CurrencyProjection, LowPoint, LowPointCause, PROJECTION_MONTHS, ProjectedDay,
     compute_cash_projection,
 };
+pub use stored_bills::{BesideStoredBills, stored_bills};
 pub use types::{
     AccountInput, AccountLine, BalanceInput, BillClosedByWord, Blocker, CategorySpent, Caution,
     CurrencyTotals, FeedAlert, FeedProblem, FeedProblemReason, FeedStatus, Forecast, ForecastError,
