@@ -20,8 +20,10 @@ use crate::ids::{CategoryId, TransactionId};
 use crate::money::Money;
 use crate::plan::{MonthSpan, PlanTier};
 
+mod drawn;
 mod lends;
 mod pools;
+mod undone;
 mod unreadable;
 mod what_if;
 
