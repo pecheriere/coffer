@@ -50,6 +50,19 @@ impl Rent {
                 "the trial says otherwise today"
             );
         }
+        self.a_later_write_changes_no_bill().await;
+    }
+
+    /// Whatever a bill costs after a write is what it costs after any later one that says nothing of it
+    /// (§5): having every bill looked at changes none.
+    async fn a_later_write_changes_no_bill(&self) {
+        let bills = self.world.server.bills_beside_a_later_write().await;
+        let [stored, later] = bills.map(|bills| -> Vec<_> {
+            let bills = bills.into_iter();
+            let stand = bills.map(|one| (one.id, one.state, one.amount, one.left_minor));
+            stand.collect()
+        });
+        assert!(stored == later, "a write that says nothing changed a bill");
     }
 }
 

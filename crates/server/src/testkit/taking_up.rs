@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use coffer_domain::bills::BillState;
+use coffer_domain::bills::{Bill, BillState};
 use coffer_domain::identity::Actor;
 use coffer_domain::ids::PlannedItemId;
 use coffer_domain::plan::CalendarMonth;
@@ -47,6 +47,36 @@ impl TestServer {
         let access = Arc::new(AccessResolver::new(store.clone()));
         let clock = Arc::new(ManualClock::new(now));
         (Ledger::new(store, clock, access, &self.config), dir)
+    }
+
+    /// Every bill as it is stored, and as it would be after a write that has the bills of every item
+    /// looked at and says nothing of any. Writes nothing.
+    ///
+    /// # Panics
+    ///
+    /// If any of it fails.
+    pub async fn bills_beside_a_later_write(&self) -> [Vec<Bill>; 2] {
+        let now = self.clock.now();
+        let mut tx = self.store.begin().await.expect("a write transaction");
+        let day = tx.day_of_matching().await.expect("a day");
+        let day = day.expect("somebody who matches bills");
+        let month = CalendarMonth::of(day).expect("a month");
+        let stored = StoredBills::read(&mut tx, day, month).await;
+        let stored = stored.expect("the bills as they are stored");
+        let items = self.store.list_planned_items(true, month).await;
+        for item in items.expect("the items") {
+            let as_it_is = PlannedItemChanges {
+                active: Some(item.active),
+                ..PlannedItemChanges::default()
+            };
+            let written = tx.update_planned_item(item.id, as_it_is, now).await;
+            written.expect("an item written as it is");
+        }
+        tx.match_bills().await.expect("a matching");
+        let later = StoredBills::read(&mut tx, day, month).await;
+        let later = later.expect("the bills as they are stored");
+        // Dropped, the transaction is rolled back.
+        [stored, later].map(|one| one.bills.iter().cloned().collect())
     }
 
     /// How the bills that members closed stand by the trial, first as all is stored and then once what

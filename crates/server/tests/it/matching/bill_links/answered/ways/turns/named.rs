@@ -227,6 +227,41 @@ async fn an_approximate_bill_of_whose_payment_nothing_is_left_opens() {
     members_words_stand(false, false, turns.into()).await;
 }
 
+/// An agent says that the approximate rent of 1,000 is still owed, and then that 50 of the 500 paid it,
+/// which closes it. Alice says that the storage has the other 450. 800 are planned, and the bank makes
+/// the 500 only 400, which are all the storage's. Nothing pays the rent any more, and that it is still
+/// owed closes nothing: it is open at the 800 planned now.
+#[tokio::test]
+async fn an_approximate_bill_said_to_be_owed_opens_once_nothing_is_left_for_it() {
+    let turn = |kind, on, by_agent| Move {
+        kind,
+        payment: 0,
+        on,
+        by_agent,
+    };
+    let (still_owed, by_100) = (6, 3);
+    let turns = [
+        (turn(MARKS, 0, false), "paid", [1_000, 800, 0]),
+        (turn(still_owed, 0, true), "open", [1_000, 0, 1_000]),
+        (turn(SHARES, 0, true), "paid", [1_000, 50, 0]),
+        (turn(PAYS_STORAGE, 0, false), "paid", [1_000, 50, 0]),
+        (
+            turn(COSTS_ABOUT_WHAT_IS_PAID, 0, true),
+            "paid",
+            [1_000, 50, 0],
+        ),
+        (turn(bank::CORRECTS, by_100, false), "open", [800, 0, 800]),
+    ];
+    let home = Household::new(false).await;
+    for (one, state, amounts) in &turns {
+        home.takes(one).await;
+        let name = format!("the turn of kind {}", one.kind);
+        home.shows(&name, NOVEMBER, state, *amounts).await;
+    }
+    let turns = turns.map(|(one, ..)| one);
+    members_words_stand(false, false, turns.into()).await;
+}
+
 /// The same 50 of an approximate bill, and an agent says that the rent is paid outside from 6 November
 /// on. That is no word on the bill of the 5th: once the bank leaves nothing of its payment for it, it
 /// opens as any other does, costs the 900 planned now, and the 500 pay it.

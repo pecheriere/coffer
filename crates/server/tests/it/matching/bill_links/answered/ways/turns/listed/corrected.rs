@@ -365,14 +365,16 @@ fn is_paid_outside(on: Date, bill: &Bill, is: &State) -> bool {
         && bill.shown["answer"]["said"] != "still_owed"
 }
 
-/// Whether somebody's word on `bill`, that of `on`, or on its item may close it, whatever pays it.
+/// Whether somebody's word on `bill`, that of `on`, or on its item may close it, whatever pays it. That
+/// it is still owed closes nothing.
 fn is_closed_by_word(on: Date, bill: &Bill, is: &State) -> bool {
+    let said = &bill.shown["answer"]["said"];
     // Said from a later day on, it is no word on this bill.
     let is_said_of_it = |word: &str, from: &str| {
         let one = &is.said[word];
         !one.is_null() && day(&one[from]) <= on
     };
-    !bill.shown["answer"].is_null()
+    !said.is_null() && said != "still_owed"
         || is_said_of_it("ended", "on")
         || is_said_of_it("paid_outside", "from")
 }

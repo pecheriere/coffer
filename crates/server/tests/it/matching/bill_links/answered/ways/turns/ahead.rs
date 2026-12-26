@@ -613,38 +613,29 @@ async fn a_bill_paid_outside_stays_paid_as_a_payment_without_a_name_goes() {
     }
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("ahead/monthly")))]
-
+in_halves! {
     /// The rent is due every month, in November or once it is over and settled.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_monthly_bills_paid_ahead(
         (is_over, turns) in (any::<bool>(), turns_ahead())
     ) {
         hold(false, is_over, turns);
-    }
+    } of "ahead/monthly"
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("ahead/weekly")))]
-
+in_halves! {
     /// The same with a rent of every week.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_weekly_bills_paid_ahead(
         (is_over, turns) in (any::<bool>(), turns_ahead())
     ) {
         hold(true, is_over, turns);
-    }
+    } of "ahead/weekly"
 }
 
-proptest! {
-    #![proptest_config(config(seeds_of!("ahead/closed_for_less")))]
-
+in_halves! {
     /// Of a rent that is approximate, monthly or weekly, in November.
-    #[test]
     fn no_turn_of_an_agents_changes_a_members_word_on_bills_closed_for_less_paid_ahead(
         (is_weekly, turns) in (any::<bool>(), closed_for_less_for_a_while())
     ) {
         hold(is_weekly, false, turns);
-    }
+    } of "ahead/closed_for_less"
 }

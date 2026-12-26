@@ -2,6 +2,7 @@
 //! is merged with another record of itself, or the bill is said to be owed still. What the bill's
 //! payments can pay is counted anew each time, and never from what they were needed for before.
 
+mod shifted;
 mod was_paid;
 
 use super::*;
