@@ -2,6 +2,8 @@
 //! coffer 0.5.0 left it to the rows that are written, and the rows a database of development has from
 //! before they said what they were worked out from.
 
+mod afterwards;
+
 use std::path::Path;
 use std::sync::Arc;
 

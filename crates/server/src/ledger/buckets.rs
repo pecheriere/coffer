@@ -145,6 +145,23 @@ impl Ledger {
         }
         Ok(openings)
     }
+
+    /// What the buckets of `today`'s month are worked out from, as `tx` sees it, for a test that
+    /// works them out another way.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Ledger::buckets`], but for access, which isn't asked.
+    #[cfg(feature = "testkit")]
+    pub(crate) async fn buckets_input_for_tests(
+        tx: &mut StoreTx,
+        today: Date,
+    ) -> Result<BucketsInput, LedgerError> {
+        let asked = Asked::this_month(today)?;
+        let read = |data: &ForecastData| months_to_read(data, asked);
+        let data = tx.buckets_data(asked.as_of, today, read).await;
+        gather(asked, data.map_err(unread)?).map_err(refused)
+    }
 }
 
 /// A paused item as if it were taken up.
