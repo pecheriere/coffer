@@ -108,7 +108,12 @@ async fn only_payments_from_counted_accounts_are_not_shown() {
         include_in_forecast: false,
         ..cash_account("Side")
     };
+    let invested = NewAccount {
+        liquidity: LiquidityClass::Invested,
+        ..cash_account("Invested")
+    };
     let cases = [
+        (invested, Some(BALANCE_ON), false, false),
         (cash_account("Joint"), Some(BALANCE_ON), false, true),
         (cash_account("Later"), Some(NOV_12), false, false),
         (cash_account("Unbalanced"), None, false, false),
