@@ -345,10 +345,14 @@ fn is_closed_by_a_word(bill: &Bill) -> bool {
 
 /// Whether somebody's word on `bill`, that of `on`, or on its item may close it, whatever pays it.
 fn is_closed_by_word(on: Date, bill: &Bill, is: &State) -> bool {
+    // Said from a later day on, it is no word on this bill.
+    let is_said_of_it = |word: &str, from: &str| {
+        let one = &is.said[word];
+        !one.is_null() && day(&one[from]) <= on
+    };
     !bill.shown["answer"].is_null()
-        || !is.said["ended"].is_null()
-        // Said from a later day on, it is no word on this bill.
-        || !is.said["paid_outside"].is_null() && day(&is.said["paid_outside"]["from"]) <= on
+        || is_said_of_it("ended", "on")
+        || is_said_of_it("paid_outside", "from")
 }
 
 fn costs(bill: &Bill) -> Amount {
