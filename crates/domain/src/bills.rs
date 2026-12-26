@@ -31,6 +31,7 @@ mod todays;
 mod types;
 mod ways;
 
+pub(crate) use book::closed_bills;
 pub use book::{more_than_asked, shares};
 pub use budgets::{BudgetSpending, TakenOfPayment};
 pub use caution::{BillUnpaid, UnpaidAmount};
@@ -42,7 +43,9 @@ pub use matching::{
 };
 pub use may_be::{Candidate, Candidates, MOST_CANDIDATES, NotLinked};
 pub use names::{BillName, BillNameError, MAX_NAME_CHARS, PaymentWords};
-pub use state::{BeforeHistory, Bill, BillState, Bills, ClosedBy, LentTo, PaidWith};
+pub use state::{
+    BeforeHistory, Bill, BillState, Bills, ClosedBy, LentTo, PaidWith, RefundBesideBill,
+};
 pub use todays::{BudgetsOf, ByTodaysRules, Taken, TakenFromBudgets};
 pub use types::{
     BillAnswer, BillId, BillItem, BillLent, BillLink, BillPayment, BillRefusal, BillSaid,

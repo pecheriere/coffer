@@ -24,6 +24,7 @@ mod in_part_properties;
 mod kept;
 mod lent;
 mod old_rule_alone;
+mod stored;
 
 /// `bills`, which take nothing off budgets, for the readers to take. Their covers are an item's as
 /// a whole, as today's rules have them.

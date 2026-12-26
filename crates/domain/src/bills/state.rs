@@ -92,6 +92,16 @@ pub struct PaidWith {
     pub amount_minor: i64,
 }
 
+/// Money that came back in a category where a bill was paid, and may be of that payment. The bill
+/// stays as it is until somebody says that it is still owed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundBesideBill {
+    pub transaction: TransactionId,
+    pub category: CategoryId,
+    /// What came back, above 0.
+    pub amount: Money,
+}
+
 /// What one cover took of a bill, in the bill's currency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LentTo {
@@ -174,6 +184,8 @@ pub struct Bills {
     spending: Vec<BudgetSpending>,
     not_counted: Vec<LinkNotCounted>,
     taken: TakenFromBudgets,
+    refunds: Vec<RefundBesideBill>,
+    read_through: Option<Date>,
     lends_by_date: bool,
 }
 
@@ -183,6 +195,36 @@ impl Bills {
     #[must_use]
     pub fn lends_by_date(&self) -> bool {
         self.lends_by_date
+    }
+
+    /// These, read for one forecast: they take `taken` off its budgets, have `refunds` beside them,
+    /// and hold every date that is a bill through the day `read_through`.
+    pub(crate) fn for_a_forecast(
+        self,
+        taken: TakenFromBudgets,
+        refunds: Vec<RefundBesideBill>,
+        read_through: Date,
+    ) -> Self {
+        Self {
+            taken,
+            refunds,
+            read_through: Some(read_through),
+            ..self
+        }
+    }
+
+    /// The refunds that may be of what paid a bill, by day. Only those read for a forecast have any.
+    #[must_use]
+    pub fn refunds(&self) -> &[RefundBesideBill] {
+        &self.refunds
+    }
+
+    /// The last day through which a date of an item that isn't among these is no bill, whether or
+    /// not the item has a later one here. `None` where nobody said one: then only a date before the
+    /// last bill of its item is none.
+    #[must_use]
+    pub fn read_through(&self) -> Option<Date> {
+        self.read_through
     }
 
     /// The first day from which `item` is owed, also when it has no bill left: a date before it
@@ -217,6 +259,8 @@ impl Bills {
             spending: Vec::new(),
             not_counted: Vec::new(),
             taken,
+            refunds: Vec::new(),
+            read_through: None,
             lends_by_date: false,
         }
     }
@@ -268,6 +312,8 @@ impl Bills {
             spending: shares.spending(),
             taken: TakenFromBudgets::of_payments(shares.taken()),
             not_counted: book.not_counted,
+            refunds: Vec::new(),
+            read_through: None,
             lends_by_date: true,
         }
     }
