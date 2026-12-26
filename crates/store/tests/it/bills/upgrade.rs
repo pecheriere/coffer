@@ -644,6 +644,62 @@ async fn every_item_of_before_the_upgrade_waits_for_the_first_matching() {
     assert_eq!(left_out, Vec::<String>::new());
 }
 
+/// A database at 0071 whose first payment of a bill is left out, beside a second. Migration 0072 fails
+/// at its last statement, and changes nothing. Once nothing is in its way it notes what is linked, and
+/// the next opening has nothing to do.
+#[tokio::test]
+async fn what_is_linked_beside_a_payment_left_out_is_noted_by_the_upgrade() {
+    const LINKED: &str = "
+INSERT INTO transactions (id, account_id, origin, posted_on, pending, amount_minor, currency,
+        raw_description, payee_edited, review, flag_possible_duplicate, flag_source_removed,
+        flag_split_mismatch, created_at, updated_at)
+    VALUES ('019a0000-0000-7000-8000-0000000000e2', '019a0000-0000-7000-8000-0000000000c0',
+        'manual', '2026-10-06', 0, -3000, 'USD', 'Cleaner', 0, 'unreviewed', 0, 0, 0, 1, 1);
+INSERT INTO bill_payments (transaction_id, item_id, due_on, minor_units, basis, made_by_member,
+        created_at, left_out) VALUES
+    ('019a0000-0000-7000-8000-0000000000e0', '019a0000-0000-7000-8000-000000000010',
+        '2026-10-05', 10000, 'exact', NULL, 1, 1),
+    ('019a0000-0000-7000-8000-0000000000e2', '019a0000-0000-7000-8000-000000000010',
+        '2026-10-05', 3000, 'member', '019a0000-0000-7000-8000-0000000000a1', 1, 0);
+CREATE VIEW in_the_way AS SELECT left_out FROM bill_payments;";
+    let links = "SELECT transaction_id || item_id || due_on || minor_units || basis || created_at \
+                 FROM bill_payments ORDER BY transaction_id";
+    let triggers = "SELECT name || sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name";
+    let has_column = "SELECT name FROM pragma_table_info('bill_payments') WHERE name = 'left_out'";
+    let has_table = "SELECT name FROM sqlite_master WHERE name = 'bill_links_beside'";
+    let read = async |pool: &SqlitePool, sql: &'static str| -> Vec<String> {
+        sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("coffer.db");
+    let old = seeded(&path).await;
+    migrations_up_to(71).run(&old).await.unwrap();
+    sqlx::raw_sql(LINKED).execute(&old).await.unwrap();
+    let before = (read(&old, links).await, read(&old, triggers).await);
+    old.close().await;
+
+    assert!(Store::open(&path).await.is_err(), "nothing was in its way");
+    let failed = pool(&path).await;
+    assert_eq!(read(&failed, has_column).await, ["left_out"]);
+    assert!(read(&failed, has_table).await.is_empty(), "half an upgrade");
+    let clear = sqlx::raw_sql("DROP VIEW in_the_way");
+    clear.execute(&failed).await.unwrap();
+    failed.close().await;
+
+    for opening in ["first", "second"] {
+        drop(Store::open(&path).await.unwrap());
+        let new = pool(&path).await;
+        let after = (read(&new, links).await, read(&new, triggers).await);
+        assert!(after == before, "{opening}: a link or a trigger changed");
+        assert!(read(&new, has_column).await.is_empty(), "{opening}");
+        let noted = "SELECT substr(transaction_id, -2) || ' ' || substr(beside_id, -2) || ' ' \
+                     || due_on || ' ' || counted FROM bill_links_beside ORDER BY beside_id";
+        let expected = ["e0 e0 2026-10-05 1", "e0 e2 2026-10-05 1"];
+        assert_eq!(read(&new, noted).await, expected, "{opening}");
+        new.close().await;
+    }
+}
+
 /// Stopped after the migration and before the copy, the next opening makes it, once.
 #[tokio::test]
 async fn an_upgrade_stopped_half_way_goes_on_at_the_next_opening() {

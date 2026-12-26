@@ -168,8 +168,9 @@ pub struct PaidAgain {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackLink {
     pub link: BillLink,
-    /// The payments linked to its bill since its own stopped counting.
-    pub since: BTreeSet<TransactionId>,
+    /// The payments that were linked to its bill as its own stopped counting, and whether each has
+    /// counted ever since.
+    pub beside: BTreeMap<TransactionId, bool>,
 }
 
 /// Which of `back`, links of `input`, go because others paid the bill meanwhile (design §7). One
@@ -178,7 +179,8 @@ pub struct BackLink {
 ///
 /// Any payment closes a bill that is approximate, or that somebody said was paid with less than it
 /// costs. Of those that closed such a bill together, each would do without the others, so one goes
-/// only if a payment linked since closed the bill, and none that was linked and counted all along.
+/// only if a payment that wasn't there beside it closes the bill, and none that was and counted all
+/// along.
 ///
 /// Where several would each do without the others, those of the oldest payments stay, as they are
 /// matched first.
@@ -187,7 +189,6 @@ pub fn paid_again(input: &BillsInput, back: &[BackLink]) -> PaidAgain {
     // Cut to what their bills ask beside this one, the others would never pay them without it.
     let book = Book::uncut(input, |_| Date::MIN);
     let of = |link: &BillLink| (link.transaction, link.bill);
-    let all_back: BTreeSet<_> = back.iter().map(|one| of(&one.link)).collect();
     let mut back: Vec<(&BackLink, Date)> = back
         .iter()
         .filter_map(|one| Some((one, book.payment(one.link.transaction)?.payment.posted_on)))
@@ -195,7 +196,7 @@ pub fn paid_again(input: &BillsInput, back: &[BackLink]) -> PaidAgain {
     back.sort_by_key(|(one, posted_on)| Reverse((*posted_on, one.link.transaction, one.link.bill)));
     let mut found = PaidAgain::default();
     let mut gone = BTreeSet::new();
-    for (BackLink { link, since }, _) in back {
+    for (BackLink { link, beside }, _) in back {
         let Some(bill) = book.bills.get(&link.bill) else {
             continue;
         };
@@ -203,8 +204,8 @@ pub fn paid_again(input: &BillsInput, back: &[BackLink]) -> PaidAgain {
             continue;
         }
         let is_other = |one: &BillLink| of(one) != of(link) && !gone.contains(&of(one));
-        let is_new = |one: &BillLink| since.contains(&one.transaction);
-        let is_steady = |one: &BillLink| !is_new(one) && !all_back.contains(&of(one));
+        let is_new = |one: &BillLink| !beside.contains_key(&one.transaction);
+        let is_steady = |one: &BillLink| beside.get(&one.transaction) == Some(&true);
         let is_closed_since = || {
             bill.is_paid_by(|one| is_other(one) && is_new(one))
                 && !bill.is_paid_by(|one| is_other(one) && is_steady(one))

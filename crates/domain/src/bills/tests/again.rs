@@ -40,7 +40,7 @@ fn of(links: &[BillLink]) -> Vec<TransactionId> {
 fn first_of(links: &[BillLink], at: usize) -> BackLink {
     BackLink {
         link: links[at],
-        since: of(links).into_iter().collect(),
+        beside: [(links[at].transaction, false)].into(),
     }
 }
 
@@ -110,25 +110,70 @@ fn what_closes_a_bill_with_the_others_decides() {
         let found = paid_again(&home.input, &back);
         assert_eq!(found.gone.len(), usize::from(goes), "{what}");
         // Of one that paid it beside this one all along, nothing is said.
-        back[0].since.clear();
+        back[0].beside.insert(links[1].transaction, true);
         let found = paid_again(&home.input, &back);
         assert_eq!(found.gone.len(), 0, "{what}, paid together");
     }
 }
 
-/// 500 and 300 closed an approximate bill together. Both count again at once, and both stay, unless a
-/// third closed it meanwhile.
+/// The first payment, or the first two, of an approximate bill count again. Of each payment of it is
+/// said whether it was linked as they stopped counting and has counted since, was linked and has not,
+/// or came later.
 #[test]
-fn payments_that_closed_a_bill_together_stay_together() {
-    for (paid, goes) in [(vec![500, 300], 0), (vec![500, 300, 400], 2)] {
+fn what_was_linked_beside_a_payment_decides_for_an_approximate_bill() {
+    let (counted, stopped, later) = (Some(true), Some(false), None);
+    for (what, paid, back, beside, goes) in [
+        (
+            "all stopped and are back",
+            vec![500, 300],
+            2,
+            vec![stopped, stopped],
+            0,
+        ),
+        (
+            "all stopped, and 400 came",
+            vec![500, 300, 400],
+            2,
+            vec![stopped, stopped, later],
+            2,
+        ),
+        (
+            "the 300 stopped too and stay, and 400 came",
+            vec![500, 300, 400],
+            1,
+            vec![stopped, stopped, later],
+            1,
+        ),
+        (
+            "the 300 counted all along, and 400 came",
+            vec![500, 300, 400],
+            1,
+            vec![stopped, counted, later],
+            0,
+        ),
+        ("the 300 came", vec![500, 300], 1, vec![stopped, later], 1),
+        (
+            "the 300 stopped too, and nothing came",
+            vec![500, 300],
+            1,
+            vec![stopped, stopped],
+            0,
+        ),
+    ] {
         let (mut home, rent, links) = paid_by(&paid);
         home.mark(rent, NOV, true);
-        let since: BTreeSet<_> = of(&links[2..]).into_iter().collect();
-        let back = [0, 1].map(|at| BackLink {
-            link: links[at],
-            since: since.clone(),
+        let of_each = links.iter().zip(&beside);
+        let back = links[..back].iter().map(|link| BackLink {
+            link: *link,
+            beside: of_each
+                .clone()
+                .filter_map(|(one, counted)| Some((one.transaction, (*counted)?)))
+                .collect(),
         });
-        assert_eq!(paid_again(&home.input, &back).gone.len(), goes, "{paid:?}");
+        let found = paid_again(&home.input, &back.collect::<Vec<_>>());
+        let gone: BTreeSet<_> = of(&found.gone).into_iter().collect();
+        let expected: BTreeSet<_> = of(&links[..goes]).into_iter().collect();
+        assert!(gone == expected, "{what}");
     }
 }
 

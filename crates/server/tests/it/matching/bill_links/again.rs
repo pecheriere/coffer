@@ -458,27 +458,18 @@ impl Paid {
             let due = date(2026, 11, 5);
             home.rent.answer(due, BillSaid::PaidInFull).await;
         }
-        home.a_second_passes();
         (home, [first, second])
     }
 
-    fn a_second_passes(&self) {
-        let second = jiff::SignedDuration::from_secs(1);
-        self.rent.world.server.clock.advance(second);
-    }
-
-    /// Has the database be as one of before migration 0072, and then as that leaves it.
+    /// Has the notes of what is left out be as migration 0072 leaves them: all that is linked by then
+    /// has counted ever since. The store's tests run the migration itself.
     async fn is_upgraded(&self) {
-        // As the columns are once added: with nothing in them.
-        let added = "UPDATE bill_payments SET left_out_at = NULL, linked_at = NULL";
-        self.rent.plant(added, "").await;
-        let upgrade =
-            include_str!("../../../../../store/migrations/0072_bill_links_left_out_at.sql");
-        let (_, fills) = upgrade.split_once("made.\n").unwrap();
-        self.rent.plant(fills, "").await;
-        self.a_second_passes();
+        let filled = "UPDATE bill_links_beside SET counted = 1";
+        self.rent.plant(filled, "").await;
     }
 }
+
+mod beside;
 
 /// 5.00 and 3.00 closed a bill of 10.00 together. The 5.00 count for nothing for a time, and nobody
 /// pays anything else meanwhile: the bill is paid by both again.
@@ -502,7 +493,6 @@ async fn a_payment_merged_meanwhile_closed_its_bill_all_along() {
     let (home, [first, second]) = Paid::for_less(true).await;
     let rent = &home.rent;
     let mark = home.leave_out(first, Out::Transfer).await;
-    home.a_second_passes();
     rent.link_by_hand(second, date(2026, 11, 5), 300).await;
     let same = rent.pay("2026-11-07", 300).await;
     let world = &rent.world;

@@ -211,6 +211,7 @@ impl StoreTx {
         failing: &BTreeSet<String>,
     ) -> Result<(), StoreError> {
         self.note_reached().await?;
+        self.forget_links_gone().await?;
         // What still fails goes back to waiting below, with since when.
         self.wake_waiting_bills().await?;
         self.note_failing(now, failing).await?;
@@ -231,9 +232,8 @@ impl StoreTx {
         // The day comes with no write that would note them. It may be to come again, by another zone.
         sqlx::query(
             "INSERT INTO bills_to_match (transaction_id, waits) \
-             SELECT DISTINCT t.id, 1 FROM bill_payments AS link \
-             JOIN transactions AS t ON t.id = link.transaction_id \
-             WHERE link.left_out = 1 AND t.posted_on > ? \
+             SELECT DISTINCT t.id, 1 FROM bill_links_beside AS noted \
+             JOIN transactions AS t ON t.id = noted.transaction_id WHERE t.posted_on > ? \
              ON CONFLICT (transaction_id) DO NOTHING",
         )
         .bind(day.to_string())

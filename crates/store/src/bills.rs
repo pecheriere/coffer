@@ -390,9 +390,8 @@ impl StoreTx {
              ON CONFLICT (transaction_id, item_id, due_on) DO UPDATE SET \
              minor_units = excluded.minor_units, basis = excluded.basis, \
              made_by_member = excluded.made_by_member, made_by_agent = excluded.made_by_agent, \
-             linked_at = coalesce(linked_at, created_at), \
              created_at = excluded.created_at, closes = excluded.closes, judge_again = 0, \
-             by_name = NULL, left_out = 0, left_out_at = NULL",
+             by_name = NULL",
         )
         .bind(record.transaction.to_string())
         .bind(record.bill.item.to_string())
@@ -436,7 +435,8 @@ impl StoreTx {
         .execute(&mut *self.tx)
         .await
         .map_err(StoreError::from_sqlx)?;
-        expect_one(result.rows_affected())
+        expect_one(result.rows_affected())?;
+        self.move_links_beside(transaction, bill, to).await
     }
 
     /// Takes back the link of `transaction` with `bill`.
