@@ -193,9 +193,9 @@ proptest! {
         }
         // A cover is made after those of the months before it.
         world.covers.sort_by_key(|cover| cover.on);
-        world.openings = opened(&world.input(), &planned);
-
         let input = world.input();
+        let openings = opened(&input, &planned);
+        let input = ForecastInput { openings, ..input };
         let has_covers = !input.covers.is_empty();
         let openings = input.openings.clone();
         let said = Said::by(input.clone());
@@ -245,7 +245,7 @@ proptest! {
                 expected += bucket.covered_in.minor_units - bucket.covered_out.minor_units;
                 if let Some(opening) = opening {
                     // The bucket says what covers moved before with what they moved since.
-                    let parts = opening.worked_out.unwrap();
+                    let parts = opening.worked_out.as_ref().unwrap();
                     expected += opening.left.minor_units - parts.amount_minor - parts.covered_minor;
                 }
                 left_less_over += bucket.left.minor_units - bucket.over.minor_units;

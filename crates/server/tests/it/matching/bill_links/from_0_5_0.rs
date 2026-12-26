@@ -2,10 +2,11 @@
 //! coffer 0.5.0 left it to the rows that are written, and the rows a database of development has from
 //! before they said what they were worked out from.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use coffer_domain::forecast::{BudgetOpening, OpeningParts};
+use coffer_domain::forecast::{BudgetOpening, HeldPurchase, OpeningParts};
 use coffer_domain::time::ManualClock;
 use coffer_store::{LeftByVersion, Store, StoreError};
 use jiff::tz::TimeZone;
@@ -77,9 +78,22 @@ fn opening(item: &str, left: i64, parts: Option<(i64, i64)>) -> BudgetOpening {
             minor_units: left,
             currency: coffer_domain::money::Currency::parse("USD").unwrap(),
         },
-        worked_out: parts.map(|(amount_minor, covered_minor)| OpeningParts {
-            amount_minor,
-            covered_minor,
+        worked_out: parts.map(|(amount_minor, covered_minor)| {
+            // Each category had one purchase, all of it in October.
+            let spent = amount_minor + covered_minor - left;
+            let id = |of: &str| item.replace("-00000000001", of);
+            OpeningParts {
+                amount_minor,
+                covered_minor,
+                category: id("-00000000002").parse().unwrap(),
+                dated: jiff::civil::date(2026, 10, 1),
+                on_budgets: BTreeMap::from([("2026-10".parse().unwrap(), spent)]),
+                held: vec![HeldPurchase {
+                    transaction: id("-00000000003").parse().unwrap(),
+                    posted_on: jiff::civil::date(2026, 10, 12),
+                    counted_minor: spent,
+                }],
+            }
         }),
     }
 }
@@ -174,7 +188,8 @@ async fn an_opening_from_before_the_migration_stays_as_it_was() {
     old.close().await;
     let store = upgraded_in_november(&path).await;
     let from_before = opening(GARDEN, 70_000, None);
-    assert_eq!(store.budget_openings().await.unwrap(), [from_before]);
+    let openings = store.budget_openings().await.unwrap();
+    assert_eq!(openings, std::slice::from_ref(&from_before));
 
     start(&store).await.unwrap();
     let [_, trees, tools] = written();

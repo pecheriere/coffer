@@ -191,10 +191,19 @@ fn a_quarters_opening_is_what_the_old_rule_left() {
         worked_out: Some(crate::forecast::OpeningParts {
             amount_minor: 1_000,
             covered_minor: -100,
+            category: shared,
+            dated: date(2026, 10, 1),
+            on_budgets: BTreeMap::from([(october, 200)]),
+            held: vec![crate::forecast::HeldPurchase {
+                transaction: input.spent_transactions[0].transaction,
+                posted_on: date(2026, 10, 12),
+                counted_minor: 250,
+            }],
         }),
     };
-    assert_eq!(openings(&input), [opening]);
-    assert_eq!(openings(&open), [opening]);
+    for input in [&input, &open] {
+        assert_eq!(openings(input), std::slice::from_ref(&opening));
+    }
 }
 
 /// All that is said of planned income: its lines, its doubts, its dates and the days it comes on.

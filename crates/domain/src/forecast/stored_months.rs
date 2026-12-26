@@ -12,13 +12,17 @@ use jiff::civil::Date;
 
 use super::old_rule::budgets_of;
 use super::reduction::{PoolKey, spent_by_pool};
-use super::{BillsSource, ForecastError, ForecastInput, MonthsRecord};
+use super::{BillsSource, ForecastError, ForecastInput, MonthsRecord, SpentTransaction};
+use crate::bills::Bills;
 use crate::ids::{CategoryId, TransactionId};
 use crate::plan::CalendarMonth;
 
 /// What each month left to the budgets of a category and currency, below 0 where more came back than
 /// was spent.
 pub(super) type LeftByMonth = BTreeMap<(CalendarMonth, PoolKey), i128>;
+
+/// The month of each transaction and what it left to the budgets of a category and currency.
+pub(super) type LeftOfEach = BTreeMap<(TransactionId, PoolKey), (CalendarMonth, i128)>;
 
 /// What each month of `record` through that of `input.as_of` left to its budgets. `None` where
 /// `input` goes by the old rule, for which the record itself says it.
@@ -32,33 +36,18 @@ pub(super) fn left_by_stored_bills(
     let BillsSource::HandedIn(bills) = &input.bills else {
         return Ok(None);
     };
-    let month_of = |day: Date| CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange);
     let last = month_of(input.as_of)?;
     let is_running = last == month_of(input.today)?;
 
-    let mut spent: BTreeMap<(TransactionId, PoolKey), (CalendarMonth, i128)> = BTreeMap::new();
     let through = if is_running {
         last.first_day().yesterday().unwrap_or(Date::MIN)
     } else {
         input.as_of
     };
-    for row in record.rows.iter().filter(|row| row.posted_on <= through) {
-        let month = month_of(row.posted_on)?;
-        let of_row = spent.entry((row.transaction, (row.category, row.currency)));
-        of_row.or_insert((month, 0)).1 += i128::from(row.spent_minor);
-    }
-    let mut taken: BTreeMap<(TransactionId, CategoryId), i128> = BTreeMap::new();
-    for one in bills.taken().payments() {
-        let of_payment = taken.entry((one.transaction, one.category)).or_default();
-        *of_payment += i128::from(one.amount.minor_units);
-    }
-
+    let rows = record.rows.iter().filter(|row| row.posted_on <= through);
     let mut left = LeftByMonth::new();
-    for ((transaction, key), (month, spent)) in spent {
-        // A bill can't take what the month never counted, as of a payment on an account left out.
-        let taken = taken.get(&(transaction, key.0)).copied();
-        let taken = taken.unwrap_or_default().clamp(spent.min(0), spent.max(0));
-        *left.entry((month, key)).or_default() += spent - taken;
+    for ((_, key), (month, of_one)) in left_of_each(bills, rows)? {
+        *left.entry((month, key)).or_default() += of_one;
     }
     if is_running {
         for (key, spent) in spent_beside_stored_bills(input, last, input.as_of) {
@@ -67,6 +56,42 @@ pub(super) fn left_by_stored_bills(
         }
     }
     Ok(Some(left))
+}
+
+/// The month of each transaction of `rows` and what `bills` leave of it to the budgets of a category.
+///
+/// # Errors
+/// [`ForecastError::OutOfRange`] when a day has no calendar month.
+pub(super) fn left_of_each<'a>(
+    bills: &Bills,
+    rows: impl Iterator<Item = &'a SpentTransaction>,
+) -> Result<LeftOfEach, ForecastError> {
+    let mut left = LeftOfEach::new();
+    for row in rows {
+        let month = month_of(row.posted_on)?;
+        let of_row = left.entry((row.transaction, (row.category, row.currency)));
+        of_row.or_insert((month, 0)).1 += i128::from(row.spent_minor);
+    }
+    if left.is_empty() {
+        return Ok(left);
+    }
+    let mut taken: BTreeMap<(TransactionId, CategoryId), i128> = BTreeMap::new();
+    for one in bills.taken().payments() {
+        let of_payment = taken.entry((one.transaction, one.category)).or_default();
+        *of_payment += i128::from(one.amount.minor_units);
+    }
+    for ((transaction, key), (_, spent)) in &mut left {
+        // A bill can't take what the month never counted, as of a payment on an account left out.
+        let taken = taken.get(&(*transaction, key.0)).copied();
+        *spent -= taken
+            .unwrap_or_default()
+            .clamp((*spent).min(0), (*spent).max(0));
+    }
+    Ok(left)
+}
+
+fn month_of(day: Date) -> Result<CalendarMonth, ForecastError> {
+    CalendarMonth::of(day).map_err(|_| ForecastError::OutOfRange)
 }
 
 /// What each category and currency spent in `month`, the running one, through the day

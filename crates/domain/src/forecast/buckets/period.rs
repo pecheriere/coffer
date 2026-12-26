@@ -10,7 +10,7 @@ use jiff::Span;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::forecast::openings::counts_from;
+use crate::forecast::openings::counts_beside_opening;
 use crate::forecast::reduction::is_stored_budget;
 use crate::forecast::{
     ForecastError, ForecastInput, ItemInput, LineSource, MonthsRecord, SpentTransaction,
@@ -75,7 +75,7 @@ pub fn long_budgets(
 }
 
 /// How many transactions that may be another one again `record` holds in the categories of `long`,
-/// each from the first day that [counts](counts_from) for its budget through `month`, without those
+/// those that [count](counts_beside_opening) for its budget through `month`, without those
 /// `counted` already. Another month's forecast says nothing of them, and the budget has the money
 /// twice until someone answers. `record` may hold later days, which `month`'s buckets don't count.
 pub(super) fn possible_duplicates(
@@ -89,7 +89,8 @@ pub(super) fn possible_duplicates(
     let on_a_budget = |row: &SpentTransaction| {
         long.iter().any(|one| {
             (one.category, one.amount.currency) == (row.category, row.currency)
-                && (counts_from(forecast, one, month)..=last_day).contains(&row.posted_on)
+                && row.posted_on <= last_day
+                && counts_beside_opening(forecast, one, month, row)
         })
     };
     let rows = record.into_iter().flat_map(|record| &record.rows);

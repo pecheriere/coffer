@@ -10,17 +10,18 @@ use super::super::{AS_OF, id, monthly, one_off, usd};
 use super::{NOV_1, NOV_9, NOV_10, NOV_12, Stored};
 use crate::forecast::{
     Bucket, Buckets, BucketsInput, BudgetOpening, Caution, CoverInput, ForecastInput, FreeMoney,
-    ItemInput, LookEntry, MonthsInput, MonthsRecord, NeedsALook, NeedsALookInput, OpeningParts,
-    RefundsUndo, compute_buckets, compute_forecast, compute_free_money, long_budgets, needs_a_look,
-    record_months,
+    HeldPurchase, ItemInput, LookEntry, MonthsInput, MonthsRecord, NeedsALook, NeedsALookInput,
+    OpeningParts, RefundsUndo, compute_buckets, compute_forecast, compute_free_money, long_budgets,
+    long_budgets_read_from, needs_a_look, record_months,
 };
-use crate::ids::{CategoryId, CoverId, PlannedItemId};
+use crate::ids::{CategoryId, CoverId, PlannedItemId, TransactionId};
 use crate::plan::{
     CalendarMonth, CoverRequest, CoverSource, IntervalUnit, MonthSpan, PlanError, Thresholds,
 };
 
 mod drawn;
 mod exact;
+mod late;
 
 const OCT_1: Date = date(2026, 10, 1);
 const OCT_12: Date = date(2026, 10, 12);
@@ -69,8 +70,7 @@ impl Said {
     fn by(input: ForecastInput) -> Self {
         let input = with_cover_months(input);
         let month = month_of(input.as_of);
-        let long = long_budgets(&input.items, month).unwrap();
-        let from = long.iter().map(|one| month_of(one.period.from)).min();
+        let from = long_budgets_read_from(&input, month).unwrap();
         let months = record_months(MonthsInput {
             today: input.today,
             from: from.unwrap_or(month),
@@ -128,6 +128,10 @@ struct World {
     stored: Stored,
     openings: Vec<BudgetOpening>,
     covers: Vec<CoverInput>,
+    /// The purchases that no opening knew of.
+    late: BTreeSet<TransactionId>,
+    /// The day that openings knew of a purchase whose day the bank moved since.
+    was_on: BTreeMap<TransactionId, Date>,
 }
 
 impl World {
@@ -139,6 +143,8 @@ impl World {
             stored,
             openings: Vec::new(),
             covers: Vec::new(),
+            late: BTreeSet::new(),
+            was_on: BTreeMap::new(),
         }
     }
 
@@ -151,13 +157,52 @@ impl World {
         });
     }
 
-    /// As coffer writes it: `left` of `amount`, once covers had moved `covered` to it.
+    /// As coffer writes it: `left` of `amount`, once covers had moved `covered` to it. It holds the
+    /// purchases that the world has of the months before when it is asked, but for the late ones.
     fn open_from(&mut self, item: &ItemInput, [amount, covered, left]: [i64; 3]) {
         self.open(item, left);
+        let long = long_budgets(std::slice::from_ref(item), month_of(NOV_1)).unwrap();
         self.openings.last_mut().unwrap().worked_out = Some(OpeningParts {
             amount_minor: amount,
             covered_minor: covered,
+            category: long[0].category,
+            dated: long[0].dated,
+            on_budgets: BTreeMap::new(),
+            held: Vec::new(),
         });
+    }
+
+    /// The openings with what each held, less what links gave of it to bills.
+    fn openings_written(&self) -> Vec<BudgetOpening> {
+        let mut openings = self.openings.clone();
+        for opening in &mut openings {
+            let Some(parts) = &mut opening.worked_out else {
+                continue;
+            };
+            let days = parts.dated.first_of_month()..opening.month.first_day();
+            for row in &self.stored.forecast.spent_transactions {
+                let was_on = self.was_on.get(&row.transaction);
+                let posted_on = was_on.copied().unwrap_or(row.posted_on);
+                if row.category != parts.category
+                    || self.late.contains(&row.transaction)
+                    || !days.contains(&posted_on)
+                {
+                    continue;
+                }
+                let links = self.stored.bills.links.iter();
+                let links = links.filter(|link| link.transaction == row.transaction);
+                let paid: i64 = links.map(|link| link.amount_minor).sum();
+                let counted_minor = row.spent_minor - paid;
+                *parts.on_budgets.entry(month_of(posted_on)).or_default() += counted_minor;
+                parts.held.push(HeldPurchase {
+                    transaction: row.transaction,
+                    posted_on,
+                    counted_minor,
+                });
+            }
+            parts.held.sort_by_key(|one| one.transaction);
+        }
+        openings
     }
 
     fn cover(&mut self, on: Date, from: &ItemInput, to: &ItemInput, amount: i64) {
@@ -173,7 +218,7 @@ impl World {
 
     fn input(&self) -> ForecastInput {
         ForecastInput {
-            openings: self.openings.clone(),
+            openings: self.openings_written(),
             covers: self.covers.clone(),
             ..self.stored.input()
         }
