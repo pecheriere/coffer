@@ -119,7 +119,9 @@ fn turns_ahead() -> impl Strategy<Value = Vec<Move>> {
 }
 
 /// The rent is about 1,000, so the bank's 500 and 300 both close it for less. One is dated later and
-/// back, and meanwhile somebody links the 100 to it: the other closed it all along, so what is linked
+/// back, and meanwhile somebody links the 100 to it. Said of a rent that is approximate, the 100 take
+/// the place of coffer's link of the other, and alone closed the bill since. If it is marked only
+/// after that, the other is there beside the 100: it closed the bill all along, so what is linked
 /// since takes nothing away. Or both are dated later, and back one after the other: neither is new to
 /// the bill as the other comes back. Then come the turns there are.
 fn closed_for_less_for_a_while() -> impl Strategy<Value = Vec<Move>> {
@@ -143,12 +145,16 @@ fn closed_for_less_for_a_while() -> impl Strategy<Value = Vec<Move>> {
         ]
     };
     let drawn = (0..2_usize, any::<bool>(), any::<bool>(), any::<[bool; 2]>());
-    (drawn, turns_ahead()).prop_map(
-        move |((payment, are_both, is_first_back, [marks, says]), turns)| {
+    // Drawn last, so that the case saved before it was there draws the rest as it did.
+    let is_marked_late = any::<bool>();
+    (drawn, turns_ahead(), is_marked_late).prop_map(
+        move |((payment, are_both, is_first_back, [marks, says]), turns, is_marked_late)| {
             let begin = turns_of(payment, are_both, is_first_back).into_iter();
             let begin = begin.map(|(kind, payment)| (kind, payment, says && kind == links));
-            let begin = std::iter::once((MARKS, 0, marks)).chain(begin);
-            let begin = begin.map(|(kind, payment, by_agent)| Move {
+            let mut begin: Vec<_> = begin.collect();
+            // Before what is dated back.
+            begin.insert(if is_marked_late { 2 } else { 0 }, (MARKS, 0, marks));
+            let begin = begin.into_iter().map(|(kind, payment, by_agent)| Move {
                 kind,
                 payment,
                 on: 0,
