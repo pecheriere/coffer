@@ -141,6 +141,42 @@ impl StoreTx {
         Ok(())
     }
 
+    /// Matches what the household's zone, which has just changed, says otherwise of a payment: its day
+    /// is to come again, so that another may pay its bill, or has come by `today`. No trigger notes
+    /// that, since the zone is written in one place.
+    ///
+    /// It is done here and not at the commit, as a change of the zone is no write on any bill (§6):
+    /// what it opens or pays neither lists a bill as lowered nor ends such a line.
+    ///
+    /// # Errors
+    ///
+    /// Backend failures, and half a matching that can't be taken back.
+    pub(crate) async fn match_by_another_day(&mut self, today: Date) -> Result<(), StoreError> {
+        let reaching = self.reaching.take();
+        let matched = self.match_payments_of_another_day(today).await;
+        self.reaching = reaching;
+        matched
+    }
+
+    async fn match_payments_of_another_day(&mut self, today: Date) -> Result<(), StoreError> {
+        for sql in [
+            // Those that wait for their day, but for the ones that can't be read.
+            "UPDATE bills_to_match SET waits = 0 WHERE failing_since IS NULL \
+             AND transaction_id IN (SELECT id FROM transactions WHERE posted_on <= ?)",
+            "INSERT INTO bills_to_match (item_id) \
+             SELECT DISTINCT link.item_id FROM transactions AS t \
+             CROSS JOIN bill_payments AS link ON link.transaction_id = t.id \
+             WHERE t.posted_on > ? ON CONFLICT (item_id) DO UPDATE SET waits = 0",
+        ] {
+            sqlx::query(sql)
+                .bind(today.to_string())
+                .execute(&mut *self.tx)
+                .await
+                .map_err(StoreError::from_sqlx)?;
+        }
+        self.match_bills().await
+    }
+
     /// Notes the items paid where coffer can't see that have a bill whose amount was kept. Only the
     /// end of its day closes such a bill, and by another zone that day may be to come again: then it
     /// costs what is planned. No trigger notes it, since the zone is written in one place.

@@ -278,3 +278,108 @@ async fn a_refusal_takes_off_the_link_of_a_payment_ahead() {
         assert_eq!(home.paying().await, [], "{how:?}");
     }
 }
+
+/// How the payment that Alice linked comes to count for nothing.
+#[derive(Debug, Clone, Copy)]
+enum StopsCounting {
+    Ahead(Moves),
+    Transfer,
+    AccountLeftOut,
+}
+
+/// Alice says that the payment of the 16th paid the rent, so another that would pay it too, of the
+/// 7th, is free. Hers counts for nothing any more: the other pays the rent at once, and the bill is what
+/// it would be after any later write. What may be a duplicate counts still, as it is by her word.
+#[tokio::test]
+async fn another_payment_pays_the_bill_as_the_one_that_did_counts_no_more() {
+    let ways = [
+        StopsCounting::Ahead(Moves::West),
+        StopsCounting::Ahead(Moves::Redated),
+        StopsCounting::Transfer,
+        StopsCounting::AccountLeftOut,
+    ];
+    let mut wrong = Vec::new();
+    for (is_approximate, minor_units) in [(false, 1_000), (true, 900)] {
+        for way in ways {
+            let home = Paid::new(By::Hand, &[minor_units]).await;
+            let rent = &home.rent;
+            rent.confirm_name().await;
+            if is_approximate {
+                assert_eq!(rent.agent_marks(true).await.0, 200);
+            }
+            let joint = rent.world.funded("Joint", 100_000).await;
+            let other = rent.insert(joint, date(2026, 11, 7), -minor_units, "Purchase");
+            let other = other.await;
+            assert_eq!(home.paying().await, home.all(), "{way:?}, before");
+
+            match way {
+                StopsCounting::Ahead(how) => home.go_ahead(how, 1).await,
+                StopsCounting::Transfer => {
+                    let hers = home.payments[0].1;
+                    rent.mark_transfer(hers, joint, minor_units).await;
+                }
+                StopsCounting::AccountLeftOut => {
+                    let uri = format!("/api/v1/accounts/{}", rent.checking);
+                    let left_out = json!({"include_in_forecast": false});
+                    rent.world.admin_send(Method::PATCH, &uri, &left_out).await;
+                }
+            }
+
+            let paid = json!([NOVEMBER, "paid", 1_000, minor_units, 0]);
+            let is = home.bill().await;
+            if is != paid || !home.paying().await.contains(&other) {
+                wrong.push(format!("{way:?}, approximate {is_approximate}: {is}"));
+                continue;
+            }
+            rent.taking_up_is_as_tried().await;
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The payment of the 16th paid the rent, one of the 7th does as the household goes west, and then it
+/// comes back to where it is the 16th already. The one of the 7th paid the rent meanwhile, so coffer's
+/// own link of the other goes at once. Alice's never goes by itself: then both are the rent's (§7).
+#[tokio::test]
+async fn a_move_back_frees_the_payment_whose_bill_another_paid_meanwhile() {
+    for by in [By::Name, By::Hand] {
+        let home = Paid::new(by, &[1_000]).await;
+        let rent = &home.rent;
+        if by == By::Hand {
+            rent.confirm_name().await;
+        }
+        let joint = rent.world.funded("Joint", 100_000).await;
+        let other = rent.insert(joint, date(2026, 11, 7), -1_000, "Purchase");
+        let other = other.await;
+        home.go_ahead(Moves::West, 1).await;
+        assert!(home.paying().await.contains(&other), "{by:?}: it pays");
+
+        let east = json!({"timezone": "Pacific/Kiritimati"});
+        rent.world.settings(&east).await;
+
+        assert_eq!(home.bill().await[1], "paid", "{by:?}");
+        let mut pay = vec![other];
+        if by == By::Hand {
+            pay.extend(home.all());
+        }
+        pay.sort();
+        assert_eq!(home.paying().await, pay, "{by:?}");
+        rent.taking_up_is_as_tried().await;
+    }
+}
+
+/// Where it is still the 15th, a payment of the 16th pays nothing. It pays the rent as the household
+/// moves to where its day has come, and not only once the job looks for such payments.
+#[tokio::test]
+async fn a_payment_pays_its_bill_as_the_zone_brings_its_day() {
+    let rent = rent().await;
+    rent.confirm_name().await;
+    rent.pay("2026-11-16", 1_000).await;
+    assert_eq!(rent.status(NOVEMBER).await, "open");
+
+    let east = json!({"timezone": "Pacific/Kiritimati"});
+    rent.world.settings(&east).await;
+
+    assert_eq!(rent.status(NOVEMBER).await, "paid");
+    rent.taking_up_is_as_tried().await;
+}

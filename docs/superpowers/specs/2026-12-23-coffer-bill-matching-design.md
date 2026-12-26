@@ -484,6 +484,8 @@ among those the write noted, those of the items it noted, those with rows in `bi
 among all links: a change to an account notes every item, so it does look at them all. A payment that is left out as its day hasn't come, by the
 bank's date or because the household's zone went back a day, waits in `bills_to_match`, and the job looks at it when that day comes.
 Until then its bill is shown open and goes on costing what it was paid at, whatever is planned or a bank corrects meanwhile: a change of zone is no change of what was done.
+A change of the zone has the bills looked at at once, as any other write that has a payment count no more, or count again: another payment that is free pays the bill meanwhile.
+Example: Alice said that the 1,000 of the 16th paid the rent, so 1,000 of the 7th are free. The household moves to where it is still the 15th: those of the 7th pay the rent. Moved back, both are the rent's, as no link that Alice made goes by itself; had coffer linked those of the 16th, they would be free.
 What becomes of its link waits for that day too, as for the other reasons a payment doesn't count for a time. Example: 1,000 paid the rent, and the bank
 dates them on a day to come. They are filed as clothes by mistake, 1,200 is planned, and they are filed as rent again. The bill is open at 1,000 until that day,
 and then paid at 1,000 by the same link.
