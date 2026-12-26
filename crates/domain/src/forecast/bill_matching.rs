@@ -13,6 +13,7 @@
 //! unpaid occurrence it fits still comes first.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use jiff::Span;
 use jiff::civil::Date;
@@ -160,12 +161,6 @@ impl Payment<'_> {
     }
 }
 
-/// Whether a refund of `refunded` counts against a charge of `charge`.
-fn undoes(refunded: i128, charge: i128) -> bool {
-    (charge * REFUND_UNDOES_FROM_PERCENT..=charge * REFUND_UNDOES_TO_PERCENT)
-        .contains(&(refunded * 100))
-}
-
 /// What refunds do to the charges of a list of transactions, all by their positions in it.
 pub(super) struct Refunded {
     /// What each outflow can still pay.
@@ -192,25 +187,46 @@ pub(super) fn after_refunds(
         .map(|row| i128::from(row.spent_minor).max(0))
         .collect();
     let (mut uncounted, mut undone) = (Vec::new(), Vec::new());
-    for &refund_at in order {
-        let Some(refund) = rows.get(refund_at).filter(|row| row.spent_minor < 0) else {
-            continue;
-        };
+    let dated: Vec<(usize, &SpentTransaction)> = order
+        .iter()
+        .filter_map(|&at| Some((at, rows.get(at)?)))
+        .collect();
+    let mut amounts: BTreeMap<PoolKey, Vec<i128>> = BTreeMap::new();
+    for (_, refund) in dated.iter().filter(|(_, row)| row.spent_minor < 0) {
+        amounts.entry(key_of(refund)).or_default();
+    }
+    for (_, charge) in dated.iter().filter(|(_, row)| row.spent_minor > 0) {
+        if let Some(amounts) = amounts.get_mut(&key_of(charge)) {
+            amounts.push(i128::from(charge.spent_minor));
+        }
+    }
+    let charges = amounts.into_iter();
+    let mut charges: BTreeMap<PoolKey, Charges> = charges
+        .map(|(key, amounts)| (key, Charges::of(amounts)))
+        .collect();
+    let mut to_add = dated.iter().enumerate().peekable();
+    for &(refund_at, refund) in dated.iter().filter(|(_, row)| row.spent_minor < 0) {
+        // Its own day's are in reach, those that come after it in the order too.
+        while let Some((place, (_, row))) =
+            to_add.next_if(|(_, (_, row))| row.posted_on <= refund.posted_on)
+        {
+            if row.spent_minor > 0
+                && let Some(charges) = charges.get_mut(&key_of(row))
+            {
+                charges.add(i128::from(row.spent_minor), place);
+            }
+        }
         let refunded = -i128::from(refund.spent_minor);
-        let count_while = |holds: &dyn Fn(Date) -> bool| {
-            order.partition_point(|&at| rows.get(at).is_some_and(|row| holds(row.posted_on)))
-        };
         let first = reaches_from(refund);
-        let days = count_while(&|on| on < first)..count_while(&|on| on <= refund.posted_on);
-        let reached = order.get(days).unwrap_or_default();
-        let charge = reached.iter().rev().copied().find(|&at| {
-            rows.get(at)
-                .zip(left.get(at))
-                .is_some_and(|(row, &amount)| {
-                    amount > 0 && key_of(row) == key_of(refund) && undoes(refunded, amount)
-                })
+        let of_pool = charges.get_mut(&key_of(refund));
+        let found = of_pool.and_then(|charges| {
+            let place = charges.newest(undone_by(refunded))?;
+            let (at, charge) = *dated.get(place)?;
+            // Any other is older still.
+            (charge.posted_on >= first).then(|| charges.remove(i128::from(charge.spent_minor)))?;
+            Some(at)
         });
-        match charge.and_then(|at| Some((at, left.get_mut(at)?))) {
+        match found.and_then(|at| Some((at, left.get_mut(at)?))) {
             Some((at, amount)) => {
                 *amount = 0;
                 undone.push((refund_at, at));
@@ -222,6 +238,86 @@ pub(super) fn after_refunds(
         left,
         uncounted,
         undone,
+    }
+}
+
+/// The amounts of the charges that a refund of `refunded` counts against.
+fn undone_by(refunded: i128) -> RangeInclusive<i128> {
+    let least = (refunded * 100 + REFUND_UNDOES_TO_PERCENT - 1) / REFUND_UNDOES_TO_PERCENT;
+    least..=refunded * 100 / REFUND_UNDOES_FROM_PERCENT
+}
+
+/// The charges of one category and currency that no refund undid yet, by amount. Finding the newest
+/// of a range of amounts takes a few steps, however many there are: years of small refunds beside
+/// large charges are looked up, never compared one by one.
+struct Charges {
+    /// Every amount there is, ascending.
+    amounts: Vec<i128>,
+    /// The places of the charges of each amount, the newest last.
+    places: Vec<Vec<usize>>,
+    /// The newest place of each amount from the middle on, and before it, for each two that follow
+    /// each other, the newer: the first holds the newest of all.
+    newest: Vec<Option<usize>>,
+}
+
+impl Charges {
+    /// Room for charges of `amounts`, none of which is there yet.
+    fn of(mut amounts: Vec<i128>) -> Self {
+        amounts.sort_unstable();
+        amounts.dedup();
+        Self {
+            places: vec![Vec::new(); amounts.len()],
+            newest: vec![None; 2 * amounts.len()],
+            amounts,
+        }
+    }
+
+    /// Adds the charge of `amount` in `place`, after every one that is there.
+    fn add(&mut self, amount: i128, place: usize) {
+        self.change(amount, |places| places.push(place));
+    }
+
+    /// Takes out the newest charge of `amount`.
+    fn remove(&mut self, amount: i128) {
+        self.change(amount, |places| {
+            places.pop();
+        });
+    }
+
+    fn change(&mut self, amount: i128, change: impl FnOnce(&mut Vec<usize>)) {
+        let Ok(rank) = self.amounts.binary_search(&amount) else {
+            return;
+        };
+        change(&mut self.places[rank]);
+        let mut at = self.amounts.len() + rank;
+        self.newest[at] = self.places[rank].last().copied();
+        while at > 1 {
+            at /= 2;
+            self.newest[at] = self.newest[2 * at].max(self.newest[2 * at + 1]);
+        }
+    }
+
+    /// The place of the newest charge of one of `amounts`.
+    fn newest(&self, amounts: RangeInclusive<i128>) -> Option<usize> {
+        let rank = |is_before: &dyn Fn(i128) -> bool| {
+            self.amounts.len() + self.amounts.partition_point(|&amount| is_before(amount))
+        };
+        let mut from = rank(&|amount| amount < *amounts.start());
+        let mut until = rank(&|amount| amount <= *amounts.end());
+        let mut newest = None;
+        while from < until {
+            if from % 2 == 1 {
+                newest = newest.max(self.newest[from]);
+                from += 1;
+            }
+            if until % 2 == 1 {
+                until -= 1;
+                newest = newest.max(self.newest[until]);
+            }
+            from /= 2;
+            until /= 2;
+        }
+        newest
     }
 }
 
