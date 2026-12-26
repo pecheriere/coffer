@@ -616,7 +616,7 @@ async fn a_create_sent_again_after_signing_in_again_is_done_once() {
             .header("Idempotency-Key", "one-key")
             .body(Body::from(json!({"name": "Fun"}).to_string()))
             .unwrap();
-        let response = router(server.app_state()).oneshot(request).await.unwrap();
+        let response = server.app().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice::<Value>(&bytes).unwrap())
@@ -642,7 +642,7 @@ async fn the_answer_with_the_token_is_never_stored() {
             json!({"code": code, "verifier": VERIFIER}).to_string(),
         ))
         .unwrap();
-    let response = router(server.app_state()).oneshot(request).await.unwrap();
+    let response = server.app().oneshot(request).await.unwrap();
     let headers: &HeaderMap = response.headers();
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }

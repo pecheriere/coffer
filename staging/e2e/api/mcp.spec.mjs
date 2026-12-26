@@ -150,7 +150,10 @@ test('a write token reviews, and the answer is the transaction as it now is', as
 
   const { body: seen } = await api.get(`/transactions/${id}`);
   expect(seen.review).toBe('reviewed');
-  expect(short.items).toEqual([{ id, revision: seen.revision }]);
+  // Uncategorized, it is filed nowhere, and the answer leaves that out.
+  const filed = seen.splits.map((split) => split.category_name);
+  const named = filed.length > 0 ? { filed } : {};
+  expect(short.items).toEqual([{ id, revision: seen.revision, ...named }]);
   expect(whole).toEqual({ view: 'full', items: [seen] });
   for (const answer of [short, whole]) {
     expect(problemsOf('POST', '/transactions/batch', answer)).toEqual([]);

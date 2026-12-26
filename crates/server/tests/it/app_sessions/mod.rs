@@ -10,7 +10,6 @@ mod sign_in;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use coffer_server::http::router;
 use coffer_server::testkit::TestServer;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
@@ -35,7 +34,8 @@ async fn call(
         }
         None => Body::empty(),
     };
-    let response = router(server.app_state())
+    let response = server
+        .app()
         .oneshot(request.body(body).unwrap())
         .await
         .unwrap();

@@ -19,6 +19,7 @@ fn budget(name: &str, tier: PlanTier) -> PlannedItemView {
         id: PlannedItemId::new(),
         name: name.to_owned(),
         category: CategoryId::new(),
+        category_name: "Household".to_owned(),
         amount: Money {
             minor_units: 40_000,
             currency: Currency::parse("USD").expect("a known currency"),

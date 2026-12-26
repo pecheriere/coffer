@@ -1,5 +1,7 @@
 //! Category groups and their categories.
 
+use std::collections::HashMap;
+
 use coffer_domain::ids::{CategoryGroupId, CategoryId};
 use coffer_domain::transactions::{CategoryGroupName, CategoryKind, CategoryName, MAX_POSITION};
 use jiff::Timestamp;
@@ -21,6 +23,9 @@ macro_rules! category_columns {
         "id, group_id, name, kind, position, set_apart, archived_at, created_at"
     };
 }
+
+/// What each category is called.
+pub type CategoryNames = HashMap<CategoryId, CategoryName>;
 
 /// A stored category group with its categories, in position order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,9 +369,41 @@ impl StoreTx {
     pub async fn get_category(&mut self, id: CategoryId) -> Result<CategoryRecord, StoreError> {
         fetch_category(&mut *self.tx, id).await
     }
+
+    /// As [`Store::category_names`], inside this transaction.
+    ///
+    /// # Errors
+    ///
+    /// Backend failures, or a name that no longer parses.
+    pub async fn category_names(&mut self) -> Result<CategoryNames, StoreError> {
+        names(&mut *self.tx).await
+    }
+}
+
+async fn names<'e>(executor: impl SqliteExecutor<'e>) -> Result<CategoryNames, StoreError> {
+    let rows = sqlx::query("SELECT id, name FROM categories")
+        .fetch_all(executor)
+        .await
+        .map_err(StoreError::from_sqlx)?;
+    rows.iter()
+        .map(|row| {
+            let name = CategoryName::parse(&text(row, "name")?).map_err(StoreError::backend)?;
+            Ok((parsed(row, "id")?, name))
+        })
+        .collect()
 }
 
 impl Store {
+    /// What every category is called now, archived ones included, in one query. No category is
+    /// ever deleted, so asked after anything that names one, it has that one.
+    ///
+    /// # Errors
+    ///
+    /// Backend failures, or a name that no longer parses.
+    pub async fn category_names(&self) -> Result<CategoryNames, StoreError> {
+        names(&self.pool).await
+    }
+
     /// Every category group with its categories, each ordered by position
     /// then age; archived ones included.
     ///

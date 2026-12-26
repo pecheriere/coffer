@@ -600,10 +600,14 @@ Decisions made while building it (issue 74). Where they differ from the above, t
   OpenAPI document says what an answer's fields are. An answer is the API's JSON as one text,
   without `structuredContent`, which would repeat it.
 - **`view=compact` is the short answer** of listing transactions and of the batch: a page keeps what
-  filing a transaction needs, and a batch each `id` and new `revision`. It is made from the full
+  filing a transaction needs, and a batch each `id`, new `revision` and `filed`. It is made from the full
   answer the token would get, so it can't show more, and its `left_out` says what is missing and
   how to get it. The API answers `full` by default; `list_transactions`, `list_review_queue` and
   `review_transactions` answer `compact`. A test holds the list, a page and a batch to a size.
+- **A category's name stands beside its id** in every transaction, rule and planned item answered (each of
+  its versions too), what a change answers included. Ids made in the same instant differ in a few characters, and a model matching
+  them by eye named the wrong category. The short view has the names in `filed`, in the order of `splits`, whose shape stays
+  the one a patch takes. Every token that reads transactions may list the categories, so none is told more.
 - **First tools: reads, and review.** `whoami`, settings, members, accounts and balances,
   categories, transactions, the review queue, the plan, forecast, what-if, plan versus actual, net
   worth, FX coverage and rates, and `review_transactions`, the batch limited to `review`,
@@ -1233,7 +1237,7 @@ bills or their names changed; no other conflict has that field. Naming none comp
   duplicate candidates and transfer link. A field set back to what it was gives another revision when the
   time of the change differs.
 - **What doesn't.** A patch or a sync that changes nothing, a category or goal renamed or archived, which is
-  another thing's change, and whatever the caller can't see (§8.2): a hidden duplicate candidate or leg
+  another thing's change, though the category's new name is served beside its id, and whatever the caller can't see (§8.2): a hidden duplicate candidate or leg
   of a link, and which goal a split has. Moving for one would say that something hidden had changed. An
   edit that gives a split a hidden goal still moves it, since who changed the splits, when, and the new
   splits' ids are served to every reader of the transaction.

@@ -23,8 +23,8 @@ use coffer_domain::policy::{
 };
 use coffer_domain::transactions::{CategoryKind, Notes};
 use coffer_store::{
-    AccountRecord, CategoryRecord, GoalsUsed, NewPlannedItem, PlannedItemRecord, SettlementRecord,
-    StoreError, StoreTx,
+    AccountRecord, CategoryNames, CategoryRecord, GoalsUsed, NewPlannedItem, PlannedItemRecord,
+    SettlementRecord, StoreError, StoreTx,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -64,6 +64,7 @@ const GOAL_LINKED_CURRENCY: &str = "the goal has linked splits in another curren
      can only change to the one currency they are all in";
 const SCHEDULE_TEXT_FAILED: &str = "schedule serialization failed";
 const NO_MONTH: &str = "today has no calendar month";
+const UNNAMED_CATEGORY: &str = "a planned item's category is missing";
 
 /// A planned item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -71,6 +72,8 @@ pub struct PlannedItemView {
     pub id: PlannedItemId,
     pub name: String,
     pub category: CategoryId,
+    /// What that category is called now, archived or not.
+    pub category_name: String,
     /// A positive magnitude: `direction` says which way the money goes.
     pub amount: Money,
     pub direction: PlanDirection,
@@ -147,6 +150,8 @@ pub struct PlanVersionView {
     #[schema(required)]
     pub until: Option<CalendarMonth>,
     pub category: CategoryId,
+    /// What that category is called now, archived or not.
+    pub category_name: String,
     pub amount: Money,
     pub direction: PlanDirection,
     #[schema(required)]
@@ -159,16 +164,23 @@ pub struct PlanVersionView {
 }
 
 impl PlannedItemView {
+    /// `names` are read after `record`, or a category made in between is missing from them.
     fn new(
         record: &PlannedItemRecord,
         settlements: Vec<SettlementView>,
         goal: Option<GoalProgress>,
-    ) -> Self {
-        Self {
+        names: &CategoryNames,
+    ) -> Result<Self, LedgerError> {
+        let called = |category: CategoryId| {
+            let name = names.get(&category).map(|name| name.as_str().to_owned());
+            name.ok_or(LedgerError::Internal(UNNAMED_CATEGORY))
+        };
+        Ok(Self {
             goal,
             id: record.id,
             name: record.name.as_str().to_owned(),
             category: record.category,
+            category_name: called(record.category)?,
             amount: record.amount,
             direction: record.direction,
             account_hint: record.account_hint,
@@ -186,21 +198,22 @@ impl PlannedItemView {
                 .map(|one| {
                     let MonthSpan { from, until } = one.span;
                     let values = one.version.values;
-                    PlanVersionView {
+                    Ok(PlanVersionView {
                         from,
                         until,
                         category: values.category,
+                        category_name: called(values.category)?,
                         amount: values.amount,
                         direction: values.direction,
                         spending: values.spending,
                         tier: values.tier,
                         written_on: one.version.written_on,
-                    }
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, LedgerError>>()?,
             created_at: record.created_at,
             updated_at: record.updated_at,
-        }
+        })
     }
 }
 
@@ -507,7 +520,8 @@ impl Ledger {
         .await?;
         // Nothing can be linked to an item that didn't exist.
         let goal = GoalProgress::of(&record, &GoalsUsed::default(), today);
-        let view = PlannedItemView::new(&record, Vec::new(), goal);
+        let names = tx.category_names().await?;
+        let view = PlannedItemView::new(&record, Vec::new(), goal, &names)?;
         complete_created(&mut tx, slot, &view).await?;
         tx.commit().await?;
         Ok(view)
@@ -548,12 +562,14 @@ impl Ledger {
         // Read after the change: what was spent by the start depends on the start as it now is.
         // Whoever may change the plan reads every account, so the progress is theirs to see.
         let used = tx.goals_used(today).await?;
+        let goal = GoalProgress::of(&changed.record, &used, today);
+        let settlements = views_of(&changed.settlements);
+        let names = tx.category_names().await?;
+        let view = PlannedItemView::new(&changed.record, settlements, goal, &names)?;
         if changed.is_new {
             tx.commit().await?;
         }
-        let goal = GoalProgress::of(&changed.record, &used, today);
-        let settlements = views_of(&changed.settlements);
-        Ok(PlannedItemView::new(&changed.record, settlements, goal))
+        Ok(view)
     }
 
     /// What was taken from the goals, for an actor holding `access` that reads every account's
@@ -660,7 +676,8 @@ impl Ledger {
             .goals_used_seen_by(actor, &access, today)
             .await?
             .and_then(|used| GoalProgress::of(&record, &used, today));
-        Ok(PlannedItemView::new(&record, views_of(&settlements), goal))
+        let names = self.store.category_names().await?;
+        PlannedItemView::new(&record, views_of(&settlements), goal, &names)
     }
 
     /// The planned items the actor may see, ordered by id; inactive ones only
@@ -692,7 +709,8 @@ impl Ledger {
                 .or_default()
                 .push(SettlementView::new(&one));
         }
-        Ok(records
+        let names = self.store.category_names().await?;
+        records
             .iter()
             .filter(|record| plan_item_visible(&access, record.account_hint))
             .map(|record| {
@@ -700,9 +718,9 @@ impl Ledger {
                 let goal = goals_used
                     .as_ref()
                     .and_then(|used| GoalProgress::of(record, used, today));
-                PlannedItemView::new(record, settled, goal)
+                PlannedItemView::new(record, settled, goal, &names)
             })
-            .collect())
+            .collect()
     }
 }
 

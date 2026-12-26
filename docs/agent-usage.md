@@ -501,8 +501,8 @@ A transaction has a signed `amount` (`{"minor_units": -1234, "currency":
 "USD"}`; negative is money out of the account), a `posted_on` day, the
 `description` its source gave, and the fields members and agents set:
 `payee`, `notes`, `review` (`unreviewed` or `reviewed`), `assignee` (a
-member id or `null`) and `splits` (`[{id, category, amount, goal}]`, empty when
-uncategorized; `goal` is the id of the goal the split counts towards, or
+member id or `null`) and `splits` (`[{id, category, category_name, amount, goal}]`, empty when
+uncategorized; `category_name` is what the category is called now, so never match two ids by eye; `goal` is the id of the goal the split counts towards, or
 `null`, as it also is for a goal the token can't see). `reviewed_by`, `categorized_by` and `assigned_by` say who reviewed, who
 last changed the splits and who last set or cleared the assignee (`{member, agent, system, rule, at}`,
 with `rule` the [rule](#rules) that chose the value, if one did); `origin` is
@@ -881,6 +881,8 @@ account and one range of signed amounts, and sets a category, an assignee or bot
   (`{currency, min_minor, max_minor}`, either end `null`; negative is money out, so
   `{"currency": "USD", "max_minor": -1}` is any spending in dollars), `category`,
   `assignee`, `position` (lower first; by default after the last) and `enabled`.
+- A rule names its category in `category_name`, in what creating or changing it answers too: check it
+  is the one you meant, since a rule files by itself from then on.
 - `GET /api/v1/rules/{rule_id}/dry-run?limit=50` shows what running it would change now,
   and writes nothing: `changes` (up to `limit`), `would_change`, `would_categorize`,
   `would_assign`, `left_alone`, which counts what it matches but won't fill, and why, and
@@ -1023,7 +1025,8 @@ short:
   A field sent counts from then on, even when
   it says what is already in force, so it drops what waits for a later month: send only what the
   member asked to change. A field left out keeps what waits. The item answers its `versions`, and
-  its `schedules` by month.
+  its `schedules` by month. It and each version name their category in `category_name`, in what
+  creating or changing it answers too: check there that the id you sent is the category you meant.
 - `PUT` and `DELETE /api/v1/plan-items/{id}/settlements/{month}` mark one month of a
   bill or one-off `paid` or `skipped`, for one paid with no transaction to
   categorize; the forecast then counts it as nothing and lists it in `settled`.
@@ -1467,8 +1470,9 @@ above about money, `status`, cautions and blockers applies word for word.
 it. `GET /api/v1/transactions` and `POST /api/v1/transactions/batch` take the same `view` as a
 query parameter, `full` when left out. A compact page leaves out what filing a transaction doesn't
 need, and any field that is false, `null` or empty; it has the texts of `orders` alone, and
-`"orders_settled": true` where a person decided them; a compact batch answers each transaction's `id`
-and new `revision`. `left_out` says what is missing and how to get it.
+`"orders_settled": true` where a person decided them, and in `filed` the name of each split's category, in
+their order. A compact batch answers each transaction's `id`, new `revision` and `filed`: check there that the
+ids you sent are the categories you meant, and say those names to the member. `left_out` says what is missing and how to get it.
 Ask for about 100 rows at most: a client may cut a longer answer before the model reads it.
 
 | Tool | Operation | Needs |

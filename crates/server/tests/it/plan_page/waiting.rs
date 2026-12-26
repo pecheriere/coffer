@@ -380,3 +380,92 @@ async fn what_waits_is_dropped_only_as_the_page_showed_it() {
     assert_eq!(first_days(&item), [(&Value::Null, &json!("2026-11-05"))]);
     assert!(!rent.list().await.contains("From December 2026"));
 }
+
+/// The fields that make the rent's form a bill's, and a budget's.
+const KINDS: [(&str, [(&str, &str); 2]); 2] = [
+    ("a bill", [("spending", "bill"), ("tier", "must_pay")]),
+    ("a budget", [("spending", "budget"), ("tier", "flexible")]),
+];
+
+impl Rent {
+    /// One of [`KINDS`], which an agent files in `Housing` from next month.
+    async fn moving_to_housing(kind: &[(&str, &str)]) -> (Self, String) {
+        let fields = [&[("anchor_on", "2026-11-05")], kind].concat();
+        let rent = Self::planned_as(&fields).await;
+        let housing = rent.world.expense("Housing").await.to_string();
+        rent.agent_files_it_in(&housing).await;
+        (rent, housing)
+    }
+
+    async fn agent_files_it_in(&self, category: &str) {
+        self.agent_sends(&json!({"category": category, "effective_from": "next_month"}))
+            .await;
+    }
+
+    async fn renames(&self, category: &str, name: &str) {
+        let uri = format!("/api/v1/categories/{category}");
+        let patch = json!({ "name": name });
+        self.world.admin_send(Method::PATCH, &uri, &patch).await;
+    }
+
+    fn drop_path(&self) -> String {
+        format!("{}/planned-later/drop", self.path())
+    }
+}
+
+/// A rename changes what a category is called, not the item, so it refuses no form.
+#[tokio::test]
+async fn renaming_the_category_that_waits_refuses_no_new_amount() {
+    for (case, kind) in KINDS {
+        let (mut rent, housing) = Rent::moving_to_housing(&kind).await;
+        let shown = rent.opened().await;
+        rent.renames(&housing, "Home").await;
+
+        let changes = [&kind[..], &[("amount", "1300")]].concat();
+        let reply = rent.save(&shown, &changes).await;
+
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{case}");
+        let item = rent.read().await;
+        assert_eq!(item["amount"]["minor_units"], 130_000, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn renaming_the_category_that_waits_refuses_no_cancel() {
+    for (case, kind) in KINDS {
+        let (mut rent, housing) = Rent::moving_to_housing(&kind).await;
+        let drop = rent.drop_path();
+        let shown = rent.shown(&drop).await;
+        rent.renames(&housing, "Home").await;
+
+        let reply = post(&mut rent.browser, &drop, &[("shown", &shown)]).await;
+
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{case}");
+        assert!(!rent.list().await.contains("From December 2026"), "{case}");
+    }
+}
+
+/// What waits moves to another category, one that was given the first one's name, so only the
+/// category itself tells them apart.
+#[tokio::test]
+async fn another_category_that_waits_under_the_same_name_is_still_refused() {
+    for (case, kind) in KINDS {
+        let (mut rent, housing) = Rent::moving_to_housing(&kind).await;
+        let shown = rent.opened().await;
+        let drop = rent.drop_path();
+        let shown_to_drop = rent.shown(&drop).await;
+        rent.renames(&housing, "Home").await;
+        let other = rent.world.expense("Housing").await.to_string();
+        rent.agent_files_it_in(&other).await;
+        let before = rent.read().await;
+
+        let changes = [&kind[..], &[("amount", "1300")]].concat();
+        let reply = rent.save(&shown, &changes).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{case}");
+        assert!(reply.body.contains(REFUSED), "{case}");
+        let reply = post(&mut rent.browser, &drop, &[("shown", &shown_to_drop)]).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{case}");
+        assert!(reply.body.contains(REFUSED), "{case}");
+        assert_eq!(rent.read().await, before, "{case}: nothing written");
+    }
+}

@@ -24,6 +24,7 @@ mod hidden_accounts;
 mod hidden_connections;
 mod management;
 mod mcp_channels;
+mod names_beside;
 mod net_worth_channels;
 mod plan_channels;
 mod proptests;

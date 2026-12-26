@@ -109,15 +109,25 @@ fn item(answer: &Value, id: TransactionId) -> &Value {
     items.iter().find(|item| item["id"] == s(id)).unwrap()
 }
 
+/// What `filed` must be beside the full answer's `splits`: their names in their order, and not
+/// there without any.
+fn filed(splits: &Value) -> Option<Value> {
+    let splits = splits.as_array().unwrap().iter();
+    let names = splits.map(|split| split["category_name"].as_str().unwrap());
+    let names: Vec<&str> = names.collect();
+    (!names.is_empty()).then(|| json!(names))
+}
+
 /// Every value of a compact transaction is the full one's, and every field it lacks is one
 /// `left_out` names: as never there, or as there unless empty, and then it is empty in the full
-/// one. A split is shorter: its amount without the currency, no id and no empty goal.
+/// one. `filed` alone has another name there: it is the names of the full splits. A split is shorter: its amount without the currency, no id and no empty goal.
 fn holds_nothing_more(compact: &Value, full: &Value, left_out: &str) {
     let (always, rest) = left_out.split_once("set to `full`.").unwrap();
     let (when_empty, of_a_split) = rest.split_once("A split's").unwrap();
     assert!(of_a_split.contains("currency of the transaction's `amount`"));
     let (compact, full) = (compact.as_object().unwrap(), full.as_object().unwrap());
-    for (field, value) in compact {
+    assert_eq!(compact.get("filed"), filed(&full["splits"]).as_ref());
+    for (field, value) in compact.iter().filter(|(field, _)| *field != "filed") {
         if field != "splits" {
             assert_eq!(Some(value), full.get(field), "{field}");
             continue;
@@ -218,9 +228,17 @@ async fn a_compact_batch_shows_a_limited_token_nothing_the_full_one_hides() {
         }
         let whole = full["items"].as_array().unwrap().iter();
         let wanted: Vec<Value> = whole
-            .map(|full| json!({"id": full["id"], "revision": full["revision"]}))
+            .map(|full| {
+                let mut item = json!({"id": full["id"], "revision": full["revision"]});
+                if let Some(names) = filed(&full["splits"]) {
+                    item["filed"] = names;
+                }
+                item
+            })
             .collect();
         assert_eq!(changed["items"], json!(wanted));
+        let named = wanted.iter().filter(|item| item.get("filed").is_some());
+        assert_eq!(named.count(), 1, "one is filed and one isn't");
 
         let mut around = changed;
         around.as_object_mut().unwrap().remove("items");

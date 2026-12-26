@@ -15866,7 +15866,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "description": "How much to answer of each transaction changed: `full` is all of it, and `compact` its `id` and new `revision` alone.",
+              "description": "How much to answer of each transaction changed: `full` is all of it, and `compact` its `id`, `revision` and `filed`.",
               "default": "full",
               "enum": [
                 "full",
@@ -21903,6 +21903,13 @@
           "revision"
         ],
         "properties": {
+          "filed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The name of each category it is filed in now, in the order of its splits: what the ids\nsent turned out to be. Not there while it has none."
+          },
           "id": {
             "$ref": "#/components/schemas/TransactionId"
           },
@@ -22630,6 +22637,13 @@
               "$ref": "#/components/schemas/TransactionId"
             },
             "description": "The transactions it may duplicate while flagged `possible_duplicate`."
+          },
+          "filed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The name of each split's category, in the order of `splits`, which stay as a patch\ntakes them."
           },
           "flags": {
             "type": "array",
@@ -29200,6 +29214,7 @@
           "from",
           "until",
           "category",
+          "category_name",
           "amount",
           "direction",
           "spending",
@@ -29212,6 +29227,10 @@
           },
           "category": {
             "$ref": "#/components/schemas/CategoryId"
+          },
+          "category_name": {
+            "type": "string",
+            "description": "What that category is called now, archived or not."
           },
           "direction": {
             "$ref": "#/components/schemas/PlanDirection"
@@ -29488,6 +29507,7 @@
           "id",
           "name",
           "category",
+          "category_name",
           "amount",
           "direction",
           "account_hint",
@@ -29525,6 +29545,10 @@
           },
           "category": {
             "$ref": "#/components/schemas/CategoryId"
+          },
+          "category_name": {
+            "type": "string",
+            "description": "What that category is called now, archived or not."
           },
           "created_at": {
             "type": "string",
@@ -30323,6 +30347,7 @@
           "amount",
           "description",
           "category",
+          "category_name",
           "assignee"
         ],
         "properties": {
@@ -30354,6 +30379,13 @@
                 "type": "null"
               }
             ]
+          },
+          "category_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What that category is called now; `null` without one."
           },
           "description": {
             "type": "string",
@@ -30739,6 +30771,7 @@
           "account",
           "amount",
           "category",
+          "category_name",
           "category_archived",
           "assignee",
           "assignee_disabled",
@@ -30799,6 +30832,13 @@
           "category_archived": {
             "type": "boolean",
             "description": "The category, or its group, is archived, so the rule files nothing until it is\nrestored, and a later rule may."
+          },
+          "category_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What that category is called now; `null` without one."
           },
           "created_at": {
             "type": "string",
@@ -31623,6 +31663,7 @@
         "required": [
           "id",
           "category",
+          "category_name",
           "amount",
           "goal"
         ],
@@ -31632,6 +31673,10 @@
           },
           "category": {
             "$ref": "#/components/schemas/CategoryId"
+          },
+          "category_name": {
+            "type": "string",
+            "description": "What that category is called now, archived or not. Renaming it doesn't change the\ntransaction's `revision`."
           },
           "goal": {
             "oneOf": [

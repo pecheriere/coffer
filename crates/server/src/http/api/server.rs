@@ -19,9 +19,10 @@ use crate::http::problem::{CommonProblems, Problem};
 /// each bill, income and one-off to come by date (`getComing`), says what changed since the
 /// revision a refused change was decided on (`stale` of a problem), gives each currency's
 /// decimals (`listCurrencies`), says `full` in the `view` of a full answer, counts what each
-/// agent changed (`getAgentActivity`), lists the reports they left (`listAgentReports`), and
+/// agent changed (`getAgentActivity`), lists the reports they left (`listAgentReports`),
 /// lists the questions they ask and takes a member's answer (`listAgentQuestions`,
-/// `answerAgentQuestion`).
+/// `answerAgentQuestion`), and names the category of each split, rule and planned item
+/// (`category_name`).
 const LEVEL: u32 = 3;
 
 /// The least level an app has to be written for. It goes up only when something an older app

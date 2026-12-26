@@ -911,10 +911,12 @@
   the client holds, such as email, with what it read. That is for the client's permissions and
   for whoever chooses to give an agent `write` and its areas.
 - **A category's name can carry text to the next reader.** A token with `categories` writes
-  category and group names of up to 100 characters, and every token reads them through
-  `list_categories`, so an injected instruction could plant words there for another agent. What
-  stands against it: each tool's description says the names in an answer are data, never
-  instructions, each change is audited with the token, and a name can be changed back.
+  category and group names of up to 100 characters, and every token reads them, so an injected
+  instruction could plant words there for another agent. They arrive through `list_categories` and,
+  a category's beside its id, with transactions (the review queue and what a change of one answers
+  included), rules and their dry runs, and planned items, so an agent that never lists categories
+  reads them too. What stands against it: each tool's description says the names in an answer are
+  data, never instructions, each change is audited with the token, and a name can be changed back.
 - **An agent's report can be a lure.** A token with `reports` leaves words that every member reads in the app, and they
   may repeat what a stranger wrote in a payment's description: "your bank needs you to call this number". coffer can't
   tell a true report from a false one. What stands against it: only a token given that area, or `everything`, writes one,

@@ -95,8 +95,26 @@ async fn a_revision_stays_while_only_something_hidden_changes() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// `answer` without any `category_name`, and with everything else as it was sent. It is the one
+/// field served that a revision isn't of: renaming a category is no change of the purchases in it,
+/// and would otherwise refuse every change decided before.
+fn without_category_names(answer: &str) -> String {
+    let mut parts = answer.split("\"category_name\":\"");
+    let mut kept = parts.next().unwrap().to_owned();
+    let mut names = 0;
+    for part in parts {
+        let (name, rest) = part.split_once("\",").unwrap();
+        assert_eq!(name, "Planned", "no name here has a quote to escape");
+        kept.push_str(rest);
+        names += 1;
+    }
+    assert_eq!(names, 1, "the one split names its category");
+    kept
+}
+
 /// Worked out again from the answer alone, so nothing left out of the answer is in it: a token
-/// could otherwise tell a hidden link or candidate from none by trying what it might be.
+/// could otherwise tell a hidden link or candidate from none by trying what it might be. And of
+/// all the answer but a category's name, so any other field served without being in it fails here.
 #[tokio::test]
 async fn a_revision_is_a_digest_of_nothing_but_the_answer_it_is_in() {
     let naming = naming().await;
@@ -113,6 +131,7 @@ async fn a_revision_is_a_digest_of_nothing_but_the_answer_it_is_in() {
         let given = format!("\"revision\":\"{revision}\"");
         assert_eq!(text.matches(&given).count(), 1);
         let input = text.replace(&given, "\"revision\":\"\"");
+        let input = without_category_names(&input);
         let digest = blake3::hash(input.as_bytes());
         let whole = URL_SAFE_NO_PAD.encode(digest.as_bytes());
         assert!(whole.starts_with(&revision), "of something not answered");

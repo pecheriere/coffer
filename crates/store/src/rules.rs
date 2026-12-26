@@ -6,7 +6,7 @@ use coffer_domain::policy::AccountScope;
 use coffer_domain::rules::{
     AmountRange, Rule, RuleAssignee, RuleCategory, RuleMatchKind, RulePattern, RuleText,
 };
-use coffer_domain::transactions::MAX_POSITION;
+use coffer_domain::transactions::{CategoryName, MAX_POSITION};
 use jiff::Timestamp;
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqliteRow};
@@ -23,7 +23,8 @@ macro_rules! select_rule {
     () => {
         "SELECT r.id, r.match_kind, r.pattern, r.account_id, r.amount_currency, \
          r.amount_min_minor, r.amount_max_minor, r.category_id, r.assignee_id, r.position, \
-         r.enabled, r.created_at, r.updated_at, c.kind AS category_kind, \
+         r.enabled, r.created_at, r.updated_at, c.name AS category_name, \
+         c.kind AS category_kind, \
          (c.archived_at IS NOT NULL OR g.archived_at IS NOT NULL) AS category_archived, \
          m.disabled_at IS NOT NULL AS assignee_disabled \
          FROM rules r \
@@ -37,6 +38,8 @@ macro_rules! select_rule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleRecord {
     pub rule: Rule,
+    /// What the category it files under is called now, archived or not.
+    pub category_name: Option<CategoryName>,
     pub position: u32,
     /// A rule switched off runs on no new transaction, though it can still be tried
     /// and run by hand.
@@ -110,6 +113,10 @@ fn rule_from_row(row: &SqliteRow) -> Result<RuleRecord, StoreError> {
             category,
             assignee,
         },
+        category_name: text_opt(row, "category_name")?
+            .map(|name| CategoryName::parse(&name))
+            .transpose()
+            .map_err(StoreError::backend)?,
         position,
         enabled: get_flag("enabled")?.ok_or_else(|| corrupt("rule without enabled"))?,
         created_at: time(row, "created_at")?,

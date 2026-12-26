@@ -9,6 +9,7 @@ mod replaced;
 
 use axum::http::StatusCode;
 use coffer_domain::policy::{AccountLevel, GrantTarget, TokenGrant};
+use coffer_domain::transactions::Payee;
 use coffer_server::secrets::SecretToken;
 use coffer_server::testkit::browser::{Browser, Reply};
 use secrecy::ExposeSecret as _;
@@ -335,6 +336,63 @@ async fn of_two_writers_at_once_one_is_told_to_read_again() {
     assert_eq!(answers[1].1["code"], "conflict");
     let names = rent.listed_rent().await["names"].clone();
     assert_eq!(names.as_array().unwrap().len(), 1);
+}
+
+/// The database looks for a name's word before the domain compares it, unless there are too many.
+#[tokio::test]
+async fn a_name_finds_its_payment_however_the_bank_writes_it() {
+    let texts = [
+        ("CARD 12 PURCHASE*77", None),
+        ("Card 12 pürchase", None),
+        ("Card 12", Some("The Purchase")),
+        ("Card 12", Some("PÜRCHASE")),
+    ];
+    for fillers in [0_u16, 600] {
+        // Each name put reads all there are, so the texts share a household.
+        let rent = rent().await;
+        let store = &rent.world.server.store;
+        let mut tx = store.begin().await.unwrap();
+        for at in 0..fillers {
+            let letter = |at| char::from(b'a' + u8::try_from(at).unwrap());
+            let [first, second] = [at / 26, at % 26].map(letter);
+            let mut filler = rent.name();
+            filler.name = BillName::new(&format!("filler{first}{second}"), false).unwrap();
+            tx.put_bill_name(&filler).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        for (description, payee) in texts {
+            let mut tx = store.begin().await.unwrap();
+            let new = tx.insert_transaction(NewTransaction {
+                origin: TransactionOrigin::Imported,
+                account: rent.checking,
+                posted_on: date(2026, 11, 6),
+                transacted_on: None,
+                pending: false,
+                amount_minor: -900,
+                currency: coffer_domain::money::Currency::parse("USD").unwrap(),
+                raw_description: Description::parse(description).unwrap(),
+                imported_payee: payee.map(|one| Payee::parse(one).unwrap()),
+                memo: None,
+                buyer: None,
+                notes: None,
+                created_at: rent.world.server.clock.now(),
+            });
+            let paid = new.await.unwrap().id;
+            tx.commit().await.unwrap();
+
+            let case = format!("{description} {payee:?} beside {fillers} names");
+            assert_eq!(rent.links().await, [], "{case}, before the name");
+            rent.confirm_name().await;
+            assert_eq!(rent.links().await, one("2026-11-05", 900, "name"), "{case}");
+
+            let mut tx = store.begin().await.unwrap();
+            let name = rent.name();
+            tx.delete_bill_name(name.item, &name.name).await.unwrap();
+            tx.delete_transaction(paid).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
 }
 
 /// An agent confirms a name while the member has the plan open.

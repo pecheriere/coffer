@@ -102,8 +102,8 @@ pub use bills::{
 pub use busy::{AtOnce, Busiest, BusyCredential, Credential, Going};
 pub use buyers::{AccountHolding, BuyerLinkRecord, BuyerNames, FoundBuyer, SeenBuyer, TakenBack};
 pub use categories::{
-    CategoryChanges, CategoryGroupChanges, CategoryGroupRecord, CategoryRecord, NewCategory,
-    NewCategoryGroup,
+    CategoryChanges, CategoryGroupChanges, CategoryGroupRecord, CategoryNames, CategoryRecord,
+    NewCategory, NewCategoryGroup,
 };
 pub use changes::{HouseholdChanges, Quiet};
 pub use connections::{

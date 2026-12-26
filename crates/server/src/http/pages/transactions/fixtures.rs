@@ -60,6 +60,7 @@ pub(super) fn split_in_two(mut transaction: TransactionView) -> TransactionView 
         .map(|minor_units| SplitView {
             id: SplitId::new(),
             category: CategoryId::new(),
+            category_name: "Household".to_owned(),
             amount: usd(minor_units),
             goal: None,
         })

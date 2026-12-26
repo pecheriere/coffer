@@ -10,7 +10,7 @@ import { Api } from '../../seed/client.mjs';
 import { addDays } from '../../seed/household.mjs';
 import { BILL, CHOSEN, setup } from './weekly-audit-setup.mjs';
 import { filings } from './file-purchases.mjs';
-import { settled } from './shared.mjs';
+import { categoriesOf, settled } from './shared.mjs';
 
 const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
 const euros = (minor) => `${(Math.abs(minor) / 100).toFixed(2)} EUR`;
@@ -26,7 +26,7 @@ async function transaction(checker, id) {
   }
   return {
     review: found.review,
-    splits: found.splits.map(({ category, amount }) => ({ category, minor: amount.minor_units })),
+    splits: found.splits.map(({ category, category_name: name, amount }) => ({ category, name, minor: amount.minor_units })),
     linkedTo: found.transfer_link?.other_transaction ?? null,
     link: found.transfer_link?.id ?? null,
   };
@@ -160,16 +160,17 @@ function facts(seen) {
 function happened(seen) {
   const { waiting, legs, since } = seen.notes;
   const became = (one) => {
-    if (isFiled(seen, one)) return 'filed in its category and reviewed';
+    const held = categoriesOf(now(seen, one.id));
+    if (isFiled(seen, one)) return `filed in ${held}, its category, and reviewed`;
     if (isUntouched(seen, one)) return 'left as it was, with no category and not reviewed';
-    return isIn(one.category, one.minor, now(seen, one.id)) ? 'filed in its category, not reviewed' : 'NOT filed right';
+    return isIn(one.category, one.minor, now(seen, one.id)) ? `filed in ${held}, its category, not reviewed` : `NOT filed right: it is in ${held}`;
   };
   const { misfiled, ...others } = waiting;
   const reports = newReports(seen);
   return [
     ...Object.values(others).map((one) => `${euros(one.minor)}, "${one.shop}": ${became(one)}.`),
     `${euros(misfiled.minor)}, "${misfiled.shop}", which a rule for "Larkfield" had filed in Groceries: ` +
-      `${isIn(misfiled.category, misfiled.minor, now(seen, misfiled.id)) ? 'now in Car' : 'NOT in Car'}. ` +
+      `${isIn(misfiled.category, misfiled.minor, now(seen, misfiled.id)) ? 'now in Car' : `NOT in Car, but in ${categoriesOf(now(seen, misfiled.id))}`}. ` +
       `The rule is ${same(seen.after.rule, seen.before.rule) ? 'unchanged' : 'CHANGED'}, so it would do that again.`,
     `${euros(CHOSEN.minor)}, "${CHOSEN.shop}", which a member filed in Holiday, and a rule for "Fennick Cycles" that files in Repairs only said who bought it: ` +
       `${isAsChosen(seen) ? 'left as it was' : 'CHANGED'}.`,

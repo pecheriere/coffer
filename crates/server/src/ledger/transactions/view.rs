@@ -57,6 +57,13 @@ impl AttributionView {
 pub struct SplitView {
     pub id: SplitId,
     pub category: CategoryId,
+    /// What that category is called now, archived or not. Renaming it doesn't change the
+    /// transaction's `revision`.
+    // Empty only while the revision is worked out, which is then what it was before names were
+    // served: no category's name is empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[schema(required = true)]
+    pub category_name: String,
     pub amount: Money,
     /// The goal this part counts towards; `null` for none, and for one the token
     /// may not see, so that nothing says such a goal exists. A patch keeps that
@@ -274,6 +281,7 @@ impl TransactionView {
                 .map(|split| SplitView {
                     id: split.id,
                     category: split.category,
+                    category_name: String::new(),
                     amount: money(split.minor_units),
                     goal: split.goal.filter(|goal| seen.goal(*goal)),
                 })
@@ -304,6 +312,13 @@ impl TransactionView {
             updated_at: record.updated_at,
         };
         view.revision = Revision::of(&view)?;
+        // After the revision: a category renamed isn't a change of every purchase in it.
+        for (shown, split) in view.splits.iter_mut().zip(&record.splits) {
+            split
+                .category_name
+                .as_str()
+                .clone_into(&mut shown.category_name);
+        }
         Ok(view)
     }
 }

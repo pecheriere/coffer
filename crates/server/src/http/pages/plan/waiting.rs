@@ -103,14 +103,20 @@ fn words_from(item: &PlannedItemView, from: CalendarMonth, names: &Names<'_>) ->
 }
 
 /// What waits for a month after `this_month`, as text two readings of the item can be compared by.
+/// A category's name is left empty: a rename changes what it is called, not the item. All else a
+/// version holds is compared, whatever it comes to hold.
 pub(super) fn key(
     item: &PlannedItemView,
     this_month: CalendarMonth,
 ) -> Result<String, LedgerError> {
     let waits = |from: Option<CalendarMonth>| from.is_some_and(|from| from > this_month);
     let versions = item.versions.iter().filter(|one| waits(one.from));
+    let versions = versions.map(|one| PlanVersionView {
+        category_name: String::new(),
+        ..one.clone()
+    });
     let schedules = item.schedules.iter().filter(|one| waits(one.from));
-    let waiting: (Vec<&PlanVersionView>, Vec<&PlanScheduleView>) =
+    let waiting: (Vec<PlanVersionView>, Vec<&PlanScheduleView>) =
         (versions.collect(), schedules.collect());
     serde_json::to_string(&waiting)
         .map_err(|_| LedgerError::Internal("what waits for a planned item can't be written"))

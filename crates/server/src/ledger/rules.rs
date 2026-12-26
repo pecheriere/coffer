@@ -88,6 +88,9 @@ pub struct RuleView {
     /// The category it files under; `null` if it doesn't.
     #[schema(required)]
     pub category: Option<CategoryId>,
+    /// What that category is called now; `null` without one.
+    #[schema(required)]
+    pub category_name: Option<String>,
     /// The category, or its group, is archived, so the rule files nothing until it is
     /// restored, and a later rule may.
     pub category_archived: bool,
@@ -107,6 +110,12 @@ pub struct RuleView {
     pub updated_at: Timestamp,
 }
 
+/// What the category `record` files under is called.
+fn name_of_category(record: &RuleRecord) -> Option<String> {
+    let name = record.category_name.as_ref();
+    name.map(|name| name.as_str().to_owned())
+}
+
 impl RuleView {
     fn new(record: &RuleRecord) -> Self {
         let rule = &record.rule;
@@ -117,6 +126,7 @@ impl RuleView {
             account: rule.account,
             amount: rule.amount.map(RuleAmount::from),
             category: rule.category.map(|category| category.id),
+            category_name: name_of_category(record),
             category_archived: rule.category.is_some_and(|category| category.archived),
             assignee: rule.assignee.map(|assignee| assignee.id),
             assignee_disabled: rule.assignee.is_some_and(|assignee| assignee.disabled),

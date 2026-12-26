@@ -2,6 +2,13 @@
 //! in the database's sums, and in the arithmetic after them.
 
 use axum::http::{Method, StatusCode};
+use coffer_domain::money::{Currency, Money};
+use coffer_domain::plan::{
+    IntervalUnit, PlanDirection, PlanSchedule, PlanSpending, PlanTier, PlannedItemName,
+};
+use coffer_domain::time::Clock as _;
+use coffer_store::NewPlannedItem;
+use jiff::civil::date;
 use serde_json::{Value, json};
 
 use super::{ITEMS, World, goal, usd, world};
@@ -78,21 +85,40 @@ async fn uncategorized_outflows_too_large_are_422() {
     }
 }
 
-/// 298 items of 10^15 a day, in a 31-day month, plan 9.238 × 10^18: past `i64`.
+/// 298 items of 10^15 a day, in a 31-day month, plan 9.238 × 10^18: past `i64`. They are written
+/// in one transaction: a request for each took most of the test's time limit on a slow machine.
 #[tokio::test]
 async fn planned_too_large_is_422() {
     let world = world().await;
-    let food = world.expense("Food").await;
-    let daily = json!({
-        "name": "Daily",
-        "category": food,
-        "amount": usd(1_000_000_000_000_000),
-        "direction": "outflow",
-        "schedule": {"type": "recurring", "every": 1, "unit": "days", "anchor_on": "2026-01-01"},
-    });
+    let category = world.expense("Food").await;
+    let now = world.server.clock.now();
+    let mut tx = world.server.store.begin().await.unwrap();
     for _ in 0..298 {
-        world.admin_send(Method::POST, ITEMS, &daily).await;
+        let daily = NewPlannedItem {
+            name: PlannedItemName::parse("Daily").unwrap(),
+            category,
+            amount: Money {
+                minor_units: 1_000_000_000_000_000,
+                currency: Currency::parse("USD").unwrap(),
+            },
+            direction: PlanDirection::Outflow,
+            account_hint: None,
+            notes: None,
+            active: true,
+            schedule: PlanSchedule::Recurring {
+                every: 1,
+                unit: IntervalUnit::Days,
+                anchor_on: date(2026, 1, 1),
+                end_on: None,
+            },
+            spending: Some(PlanSpending::Bill),
+            tier: Some(PlanTier::MustPay),
+            written_on: date(2026, 11, 15),
+            created_at: now,
+        };
+        tx.insert_planned_item(daily).await.unwrap();
     }
+    tx.commit().await.unwrap();
     world.assert_too_large().await;
 }
 

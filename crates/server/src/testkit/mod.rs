@@ -94,7 +94,9 @@ pub const TEST_START: i64 = 1_800_000_000;
 /// The environment variable that, when set, gives every test server a single database
 /// connection. A request that needs two at once then fails, so running tests with it shows
 /// which do. Tests that hold a transaction open while they ask for something fail too: they
-/// are the second user of the connection, not the request.
+/// are the second user of the connection, not the request. A test asks it of its own server by
+/// name in `TestServer::with_env`: one that counts statements, since a new connection runs one
+/// of its own, in whatever work opened it.
 pub const ONE_CONNECTION: &str = "COFFER_TEST_ONE_CONNECTION";
 
 /// A server's state in a temporary directory, with a clock that only moves
@@ -336,7 +338,8 @@ impl TestServer {
             Store::open(&path).await
         }
         .expect("open store");
-        if std::env::var_os(ONE_CONNECTION).is_some() {
+        let asked = |&(name, _): &(&str, &str)| name == ONE_CONNECTION;
+        if std::env::var_os(ONE_CONNECTION).is_some() || extra.iter().any(asked) {
             store = Store::open_with_one_connection_for_tests(&path)
                 .await
                 .expect("open store over one connection");

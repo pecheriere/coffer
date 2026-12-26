@@ -15,7 +15,9 @@ use utoipa::openapi::{Ref, RefOr};
 use utoipa::{PartialSchema, ToSchema};
 
 use super::TransactionList;
-use crate::ledger::transactions::{Revision, TransactionPage, TransactionView, TransferLinkRef};
+use crate::ledger::transactions::{
+    Revision, SplitView, TransactionPage, TransactionView, TransferLinkRef,
+};
 
 /// Whether `person` is empty: nobody is shown, and nothing says that it is nobody.
 fn nothing_says_who(person: &Person) -> bool {
@@ -28,13 +30,13 @@ const LEFT_OUT_OF_A_PAGE: &str = "Each transaction also has `transacted_on`, `or
     `created_at` and `updated_at`, and what each of its `orders` opens: read one by its id for \
     them, or list again with `view` set to `full`. \
     `pending`, `payee`, `memo`, `buyer`, `notes`, `assignee`, `person`, `flags`, `duplicate_candidates`, \
-    `transfer_link`, `orders` and `orders_settled` are here only on a transaction where they aren't false, null or empty. A \
+    `transfer_link`, `filed`, `orders` and `orders_settled` are here only on a transaction where they aren't false, null or empty. A \
     split's `minor_units` is in the currency of the transaction's `amount`; its `id`, and a \
-    `goal` that is null, aren't here.";
+    `goal` that is null, aren't here, and its `category_name` is in `filed`, in the order of `splits`.";
 
 /// What a compact batch answer leaves out, and how to get it without applying it twice.
-const LEFT_OUT_OF_A_BATCH: &str = "Every operation was applied. Only each transaction's `id` and \
-    new `revision` are here: read one by its id for the rest.";
+const LEFT_OUT_OF_A_BATCH: &str = "Every operation was applied. Here are each transaction's `id`, \
+    new `revision` and, in `filed`, the categories it is in now: read one by its id for the rest.";
 
 /// The `view` a compact answer says it is, which tells it from a full one.
 pub(in crate::http::api) fn always_compact() -> Object {
@@ -72,7 +74,7 @@ pub(in crate::http::api) fn view_schema(default: &str, description: &str) -> Obj
 }
 
 const VIEW_OF_A_BATCH: &str = "How much to answer of each transaction changed: `full` is all of \
-    it, and `compact` its `id` and new `revision` alone.";
+    it, and `compact` its `id`, `revision` and `filed`.";
 
 /// A listing's `view`.
 pub(super) fn page_view() -> Object {
@@ -127,6 +129,11 @@ pub struct CompactTransaction {
     pub person: Person,
     /// In order, as a patch takes them; empty when uncategorized.
     pub splits: Vec<SplitInput>,
+    /// The name of each split's category, in the order of `splits`, which stay as a patch
+    /// takes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub filed: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub flags: Vec<TransactionFlag>,
@@ -214,6 +221,7 @@ impl From<TransactionView> for CompactTransaction {
             review,
             assignee,
             person,
+            filed: names_of(&splits),
             splits: splits
                 .into_iter()
                 .map(|split| SplitInput {
@@ -249,6 +257,17 @@ pub struct ChangedTransaction {
     /// Its version now, to send as `expected_revision` with the next change.
     #[schema(value_type = String)]
     pub revision: Revision,
+    /// The name of each category it is filed in now, in the order of its splits: what the ids
+    /// sent turned out to be. Not there while it has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub filed: Vec<String>,
+}
+
+/// The name of each split's category, in order.
+fn names_of(splits: &[SplitView]) -> Vec<String> {
+    let names = splits.iter().map(|split| split.category_name.clone());
+    names.collect()
 }
 
 /// The transactions a batch changed, in the order of the request's operations.
@@ -330,7 +349,11 @@ impl ViewedList {
                 left_out: LEFT_OUT_OF_A_BATCH,
                 items: items
                     .into_iter()
-                    .map(|TransactionView { id, revision, .. }| ChangedTransaction { id, revision })
+                    .map(|one| ChangedTransaction {
+                        filed: names_of(&one.splits),
+                        id: one.id,
+                        revision: one.revision,
+                    })
                     .collect(),
             }),
         }

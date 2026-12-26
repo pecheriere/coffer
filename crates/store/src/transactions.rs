@@ -13,8 +13,8 @@ use coffer_domain::orders::SetBy;
 use coffer_domain::policy::AccountScope;
 use coffer_domain::rules::{RuleSubject, TransferLeg};
 use coffer_domain::transactions::{
-    Buyer, Description, Memo, Notes, Payee, ReviewStatus, TransactionFlag, TransactionOrigin,
-    UserState,
+    Buyer, CategoryName, Description, Memo, Notes, Payee, ReviewStatus, TransactionFlag,
+    TransactionOrigin, UserState,
 };
 use std::collections::HashMap;
 
@@ -81,6 +81,8 @@ pub struct Attribution {
 pub struct SplitRecord {
     pub id: SplitId,
     pub category: CategoryId,
+    /// What that category is called now, archived or not.
+    pub category_name: CategoryName,
     pub minor_units: i64,
     pub goal: Option<PlannedItemId>,
 }
@@ -579,14 +581,15 @@ pub(crate) async fn attach_children(
         return Ok(());
     }
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT transaction_id, id, category_id, minor_units, goal_id FROM transaction_splits \
-         WHERE transaction_id IN (",
+        "SELECT s.transaction_id, s.id, s.category_id, c.name AS category_name, s.minor_units, \
+         s.goal_id FROM transaction_splits s JOIN categories c ON c.id = s.category_id \
+         WHERE s.transaction_id IN (",
     );
     let mut separated = query.separated(", ");
     for record in records.iter() {
         separated.push_bind(record.id.to_string());
     }
-    separated.push_unseparated(") ORDER BY transaction_id, position");
+    separated.push_unseparated(") ORDER BY s.transaction_id, s.position");
     let rows = query
         .build()
         .fetch_all(&mut *conn)
@@ -600,6 +603,8 @@ pub(crate) async fn attach_children(
             .push(SplitRecord {
                 id: parsed(row, "id")?,
                 category: parsed(row, "category_id")?,
+                category_name: CategoryName::parse(&text(row, "category_name")?)
+                    .map_err(StoreError::backend)?,
                 minor_units: row.try_get("minor_units").map_err(StoreError::from_sqlx)?,
                 goal: parsed_opt(row, "goal_id")?,
             });

@@ -20,6 +20,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::kept::Batch;
+use super::name_of_category;
 use super::to_the_end::to_the_end;
 use crate::canonical::fill_from_rules;
 use crate::ledger::transactions::attribution;
@@ -52,6 +53,9 @@ pub struct RuleChangeView {
     /// The category it would file under; `null` if it wouldn't.
     #[schema(required)]
     pub category: Option<CategoryId>,
+    /// What that category is called now; `null` without one.
+    #[schema(required)]
+    pub category_name: Option<String>,
     /// The member it would assign; `null` if it wouldn't.
     #[schema(required)]
     pub assignee: Option<MemberId>,
@@ -230,7 +234,7 @@ impl Ledger {
                 result.would_categorize += u32::from(fills.category.is_some());
                 result.would_assign += u32::from(fills.assignee.is_some());
                 if result.changes.len() < limit {
-                    result.changes.push(change_view(record, fills));
+                    result.changes.push(change_view(target, record, fills));
                 }
             }
             if within.len() < page.len() {
@@ -468,7 +472,8 @@ enum Ends {
     TakenBack,
 }
 
-fn change_view(record: &TransactionRecord, fills: RuleFills) -> RuleChangeView {
+/// What `rule` would do to `record`: `fills`, of which every one is its own.
+fn change_view(rule: &RuleRecord, record: &TransactionRecord, fills: RuleFills) -> RuleChangeView {
     RuleChangeView {
         transaction: record.id,
         account: record.account,
@@ -479,6 +484,7 @@ fn change_view(record: &TransactionRecord, fills: RuleFills) -> RuleChangeView {
         },
         description: record.raw_description.as_str().to_owned(),
         category: fills.category.map(|(_, category)| category),
+        category_name: fills.category.and_then(|_| name_of_category(rule)),
         assignee: fills.assignee.map(|(_, member)| member),
     }
 }
